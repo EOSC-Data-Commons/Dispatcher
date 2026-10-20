@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     jupyter_wait_max_time: int = 900
     mddash_poll_interval: int = 5
     mddash_wait_max_time: int = 600
+    rrp_poll_max_attempts: int = 20  # RRP: attempts per stage
+    rrp_poll_interval_seconds: int = 2  # RRP: seconds between attempts
 
     # Logging configuration
     log_level: str = "INFO"
