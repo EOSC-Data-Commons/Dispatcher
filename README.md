@@ -12,6 +12,7 @@ The endpoint accepts requests at the paths:
 - `/requests/{task_id}`: GET, task status; DELETE, cancel the flow and/or tear down delivered infrastructure (owner-enforced)
 - `/requests/`: GET, list the caller's tasks
 - `/anon_requests/...`: same POST/GET/DELETE for anonymous access (owner-less records keyed by bearer task_id)
+- `/vres`: GET, lists the VRE types accepted as `programmingLanguage` of the crate (placeholder implementations are left out)
 
 Every POST returns `202 {task_id}` immediately; the flow executes in the
 background and the client polls `GET /requests/{task_id}` for
