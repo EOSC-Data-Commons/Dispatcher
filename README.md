@@ -9,6 +9,7 @@ The implementation of ROCrate parsing together with minimalistic specification o
 The endpoint accepts requests at the paths:
 - `/requests/zip_rocrate`: POST, ROCrate as a zip file in the body
 - `/requests/metadata_rocrate`: POST, only the `ro-crate-metatada.json` in the body
+- `/vres`: GET, lists the VRE types accepted as `programmingLanguage` of the crate (placeholder implementations are left out)
 
 On successful completition, a URL pointing to the prepared environment is returned.
 

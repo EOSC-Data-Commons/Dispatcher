@@ -8,6 +8,10 @@ logger = logging.getLogger(__name__)
 
 
 class VREScipion(VRE):
+    # Dummy: no Scipion API is driven yet, the request only yields the
+    # provider URL, so the VRE is not listed by GET /vres.
+    is_dummy = True
+
     def get_default_service(self):
         return SCIPION_DEFAULT_SERVICE
 
