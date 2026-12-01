@@ -10,6 +10,8 @@ SCIENCEMESH_DEFAULT_DOMAIN = "eosc.cernbox.cern.ch"
 SCIPION_DEFAULT_SERVICE = "https://scipion.i2pc.es/"
 
 OSCAR_DEFAULT_SERVICE = "https://oscar.vre.eosc-data-commons.eu"
+OSCAR_RUN_TIMEOUT = 300
+OSCAR_DEFAULT_TIMEOUT = 60
 
 VIP_DEFAULT_SERVICE = "https://vip.creatis.insa-lyon.fr"
 VIP_DEFAULT_RESULTS_LOCATION = "/vip/Home"
@@ -27,3 +29,6 @@ MDDASH_PDB_INPUT_PARAM = "pdb_id"
 
 # ScienceMesh share parties travel as workflow input parameters
 SCM_SHARE_WITH_INPUT_PARAM = "Shared With"
+
+# OCM HTTP Message Signatures (RFC 9421). The OCM spec requires this tag on the signature.
+OCM_SIGNATURE_TAG = "ocm"

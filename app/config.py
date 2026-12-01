@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     anonymous_requests_enabled: bool = True
     im_endpoint: str = ""
     im_cloud_provider: dict = {}
+    # Read by app.celery.worker at import time; the ansible template always
+    # rendered it but the repo-side Settings never declared it (importing
+    # app.main with the repo config crashed with AttributeError).
+    redis_port: int = 6379
 
     # IM wait bounds (used by the dispatcher-side async IM wrapper)
     im_max_time: int = 36000  # seconds; 10 h
@@ -45,9 +49,20 @@ class Settings(BaseSettings):
     # VRE provider healthcheck (fail-fast when a provider is down)
     vre_healthcheck_enabled: bool = True
     vre_healthcheck_timeout: float = 3.0
+
+    # Ed25519 private key (PEM) that signs the OCM shares sent to ScienceMesh
+    ocm_signing_key_file: str = ""
+    # Path of the JWK Set (the jwksUri in ocm.json) that publishes its public key
+    ocm_jwks_path: str = "/.well-known/jwks.json"
+
     # Static VIP API key override for dev instances without vault access.
     # Empty means per-user vault lookup (production behavior).
     vip_api_key: str = ""
+
+    # Per-user VRE credential store (v4 async-execution plan, D2): SQLite
+    # file holding the refresh tokens captured at login for out-of-band
+    # lifecycle cleanup (janitor reaps, orphan destroys).
+    db_path: str = "dispatcher.db"
 
     # Logging configuration
     log_level: str = "INFO"
