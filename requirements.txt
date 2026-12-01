@@ -14,13 +14,8 @@ fastapi-sso==0.23.0
 PyJWT[crypto]>=2.10.1
 fastapi[standard]>=0.113.0,<0.114.0
 pydantic>=2.7.0,<3.0.0
-# The async IM client (imclient.AsyncIMClient) is consumed from the IM repo:
-# currently its local branch feature/async-client at ../im-client
-# (install editable: `pip install -e ../im-client`). The PyPI release
-# im-client==1.8.4 only ships the synchronous client used by the removed
-# Celery path; keep the pin documented here until an async-capable release
-# exists on PyPI.
-# im-client==1.8.4
+# Install AsyncIMClient from im-client master until an async-capable PyPI release exists.
+im-client @ git+https://github.com/grycap/im-client.git@master
 pydantic-settings
 cryptography
 pytest-asyncio>=1.0
