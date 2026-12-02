@@ -2,7 +2,7 @@ import sys
 from app.services.im import IM
 from vre_rocrate import RuntimePlatform, VREPayload
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Mapping, Protocol, runtime_checkable
+from typing import Any, Callable, ClassVar, Mapping, Protocol, runtime_checkable
 from app.exceptions import VREConfigurationError
 from .utils.health import check_service_alive
 import logging
@@ -22,6 +22,8 @@ class IMClientProtocol(Protocol):
 
 
 class VRE(ABC):
+    is_dummy: ClassVar[bool] = False
+
     def __init__(
         self,
         token: str,
@@ -128,6 +130,14 @@ class VREFactory:
         if self.is_registered(vre_type):
             raise ValueError(f"{vre_type} already registered")
         self.table[vre_type] = cls
+
+    def supported_types(self) -> list[str]:
+        """Programming-language identifiers clients may put in a crate.
+
+        Dummy implementations are left out: they exist for development
+        convenience and are nothing to offer a user.
+        """
+        return sorted(lang for lang, cls in self.table.items() if not cls.is_dummy)
 
     def __call__(
         self,
