@@ -1,13 +1,13 @@
-"""Lifespan wiring smoke test: shared HTTP client, SQLite store, task
-registry and recovery manager come up with the app (single uvicorn worker
-model), and the old Celery dependencies are gone from the app graph."""
-
-import asyncio
+"""Lifespan wiring smoke tests: shared HTTP client, SQLite status and
+credential stores, task registry and recovery manager come up with the app
+(single uvicorn worker model), resources close on shutdown, and the old
+Celery dependencies are gone from the app graph."""
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import settings
+from app.credentials import SQLiteCredentialStore
 from app.status_store import SQLiteStatusStore
 
 
@@ -29,6 +29,16 @@ def test_lifespan_wires_store_registry_and_http_client(app):
         assert app_http.get_http_client() is not None
 
     assert app_http._client is None  # closed on shutdown
+
+
+def test_lifespan_wires_and_closes_credential_store(app):
+    with TestClient(app):
+        store = app.state.credentials
+        assert isinstance(store, SQLiteCredentialStore)
+        assert store._conn is not None
+
+    # Closed on shutdown.
+    assert app.state.credentials._conn is None
 
 
 def test_celery_is_not_part_of_the_app():

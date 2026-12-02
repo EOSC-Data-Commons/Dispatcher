@@ -17,9 +17,11 @@ class Settings(BaseSettings):
     im_sleep: int = {{ im.wait.sleep }}
     im_max_retries: int = {{ im.wait.max_retries }}
     im_ssl_verify: bool = {{ im.ssl_verify | default(true) }}
-
     vre_healthcheck_enabled: bool = {{ api.vre_healthcheck_enabled | default(true) }}
     vre_healthcheck_timeout: float = {{ api.vre_healthcheck_timeout | default(3.0) }}
+
+    ocm_signing_key_file: str = "{{ ocm.etc }}{{ ocm.keyfile }}"
+    ocm_jwks_path: str = "{{ ocm.jwks_path }}"
 
 
     vault_url: str = "{{ vault.url }}"

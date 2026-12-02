@@ -11,6 +11,7 @@ services:
       - ./nginx/certbot/conf:{{nginx.cert}}
       - dispatcher-data:{{ (dispatcher.db_path | default('/data/dispatcher.db')) | dirname }}
       - git-repos-volume:/{{git.repos}}
+      - .{{ ocm.dir }}:{{ ocm.etc }}:ro
 #    env_file:
 #      - .env
     restart: unless-stopped

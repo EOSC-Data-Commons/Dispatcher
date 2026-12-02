@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import uuid
 from unittest.mock import patch
 import pytest
@@ -89,6 +91,31 @@ async def test_post_sends_correct_ocm_share_request(
         ocm_share_request.pop(key, None)
 
     assert actual == ocm_share_request
+
+
+async def test_post_signs_ocm_share_request(
+    sciencemesh_vre, httpx_mock, mock_token_user
+):
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{sciencemesh_vre.svc_url}/ocm/shares",
+        status_code=200,
+        json={},
+    )
+    await sciencemesh_vre.post()
+
+    sent = httpx_mock.get_requests()[0]
+    body = sent.read()
+    digest = base64.b64encode(hashlib.sha256(body).digest()).decode()
+    assert sent.headers["Content-Digest"] == f"sha-256=:{digest}:"
+    # The kid of the RFC 8037 key that the ocm_signing_key fixture configures
+    assert (
+        'keyid="kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"'
+        in sent.headers["Signature-Input"]
+    )
+    assert 'tag="ocm"' in sent.headers["Signature-Input"]
+    assert sent.headers["Signature"].startswith("sig1=:")
+    assert int(sent.headers["Content-Length"]) == len(body)
 
 
 async def test_resource_id_is_deterministic_from_crate(

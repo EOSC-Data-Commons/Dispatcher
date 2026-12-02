@@ -3,6 +3,7 @@ import hashlib
 import json
 import httpx
 import logging
+import requests
 import uuid
 from vre_rocrate import SCIENCEMESH_PROGRAMMING_LANGUAGE
 from app.constants import (
@@ -12,6 +13,7 @@ from app.constants import (
 from app.config import settings
 from app.exceptions import MissingOCMParameters, ScienceMeshAPIError
 from app import http as app_http
+from .utils.http_signature import OCMSignatureAuth, load_signing_key
 from .utils.token_utils import extract_user_from_token
 
 logger = logging.getLogger(__name__)
@@ -24,13 +26,19 @@ class VREScienceMesh(VRE):
         svc_url = self.svc_url
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         data = await self.create_ocm_share_request()
+        auth = OCMSignatureAuth(load_signing_key(settings.ocm_signing_key_file))
+
+        # OCMSignatureAuth implements requests.AuthBase. Sign the exact
+        # serialized request offline, then send those bytes through httpx.
+        prepared = requests.Request(
+            "POST", f"{svc_url}/ocm/shares", headers=headers, json=data
+        ).prepare()
+        prepared = auth(prepared)
 
         try:
             logger.info(f"{self.__class__.__name__}: calling {svc_url}")
             response = await app_http.post(
-                f"{svc_url}/ocm/shares",
-                headers=headers,
-                json=data,
+                prepared.url, headers=prepared.headers, content=prepared.body
             )
             logger.info(f"{self.__class__.__name__}: returned {response.text}")
         except httpx.HTTPError as e:

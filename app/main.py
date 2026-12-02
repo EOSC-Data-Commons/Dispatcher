@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.routers import requests, auth, anonymous_requests, healthz
+from app.routers import requests, auth, anonymous_requests, healthz, wellknown
 from app.config import settings
 from app.credentials import SQLiteCredentialStore
 from app.http import close_http_client, init_http_client
@@ -86,6 +86,7 @@ app.add_middleware(RequestLoggingMiddleware)
 app.include_router(healthz.router)
 app.include_router(requests.router)
 app.include_router(auth.router)
+app.include_router(wellknown.router)
 if settings.anonymous_requests_enabled:
     app.include_router(anonymous_requests.router)
 
