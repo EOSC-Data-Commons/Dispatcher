@@ -285,7 +285,7 @@ class AsyncIM:
     async def _log_contmsg(self) -> None:
         try:
             inflog = await self._client.get_infra_property(self.inf_id, "contmsg")
-            logger.debug("Deployment log: %s", inflog)
+            logger.error("Deployment log: %s", inflog)
         except Exception as exc:
             logger.exception("Error getting deployment log: %s", exc)
 
