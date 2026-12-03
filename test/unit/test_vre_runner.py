@@ -176,6 +176,7 @@ async def test_prebuilt_payload_is_used_directly(store, registry):
             return await super().run(
                 rp, heartbeat=heartbeat, on_inf_created=on_inf_created
             )
+
     fake = _Observing(outputs={"url": "https://vre.example"})
 
     payload.workflow.runtime_platform = None
@@ -186,7 +187,7 @@ async def test_prebuilt_payload_is_used_directly(store, registry):
         registry=registry,
         token="tok",
         payload=payload,
-        im_factory=lambda token: fake
+        im_factory=lambda token: fake,
     )
 
     record = await store.get("task-1")
