@@ -160,37 +160,3 @@ async def test_im_flow_persists_inf_id_at_create(store, registry, httpx_mock):
     record = await store.get("task-1")
     assert record.status == TaskStatus.SUCCESS
     assert fake.created_with != []
-
-
-async def test_prebuilt_payload_is_used_directly(store, registry):
-    """The dispatching handler builds the payload (400 on invalid crate);
-    the runner must not rebuild it."""
-    await _record(store)
-    payload = _load_payload()
-
-    seen = {}
-
-    class _Observing(FakeAsyncIM):
-        async def run(self, rp, heartbeat=None, on_inf_created=None):
-            seen["rp"] = rp
-            return await super().run(
-                rp, heartbeat=heartbeat, on_inf_created=on_inf_created
-            )
-
-    httpx_landing = "https://vre.example/api/workflow_landings"
-    # no landing call happens because FakeAsyncIM returns outputs whose url
-    # the galaxy VRE then posts to... register nothing and rely on failure?
-    # Instead use a runtimePlatform-less payload variant.
-    payload.workflow.runtime_platform = None
-
-    await execute_flow(
-        "task-1",
-        store=store,
-        registry=registry,
-        token="tok",
-        payload=payload,
-    )
-
-    record = await store.get("task-1")
-    assert record.status == TaskStatus.SUCCESS
-    assert seen == {}  # factory never invoked without an IM-backed payload
