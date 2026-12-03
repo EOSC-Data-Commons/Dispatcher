@@ -45,7 +45,9 @@ class VREScienceMesh(VRE):
 
     def create_ocm_share_request(self):
         pkg = self.payload
-        receiver_param = pkg.input_by_name(SCM_SHARE_WITH_INPUT_PARAM)
+        # Ignore case: the CERNBox tool in custom-tool-list names the input "Shared with"
+        inputs = {p.name.lower(): p for p in pkg.workflow_inputs}
+        receiver_param = inputs.get(SCM_SHARE_WITH_INPUT_PARAM.lower())
         receiver = receiver_param.default_value if receiver_param else None
         if not isinstance(receiver, str) or not receiver:
             raise MissingOCMParameters(
