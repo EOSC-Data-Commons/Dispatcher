@@ -1,11 +1,22 @@
-import sys
-from app.services.im import IM
-from vre_rocrate import RuntimePlatform, VREPayload
-from abc import ABC, abstractmethod
-from typing import Any, Callable, Mapping, Protocol, runtime_checkable
-from app.exceptions import VREConfigurationError
-from .utils.health import check_service_alive
+"""Provider adapters: operate an already-resolved external service.
+
+Interpreting ``runtimePlatform``, deploying IM infrastructure, resolving
+the service URL, and registering that infrastructure are flow-runner
+concerns. Provider registrations carry default URLs; VRE implementations own
+healthcheck customization, provider-specific work in ``post()``, and remote
+teardown in ``delete()``. In particular, no VRE method can create IM infrastructure —
+including teardown.
+"""
+
 import logging
+import sys
+from abc import ABC, abstractmethod
+
+from vre_rocrate import VREPayload
+
+from app.status_store import StatusStore, TaskStatus
+
+from .utils.health import check_service_alive
 
 logger = logging.getLogger(__name__)
 
@@ -14,37 +25,25 @@ class ROCrateValidationError(Exception):
     pass
 
 
-@runtime_checkable
-class IMClientProtocol(Protocol):
-    """Minimal contract of the external IM client used by VRE.setup_service."""
-
-    def run_service(self, rp: RuntimePlatform) -> Mapping[str, Any] | None: ...
-
-
 class VRE(ABC):
     def __init__(
         self,
         token: str,
-        request_id: int,
-        update_state: Callable,
-        im_factory: Callable[[str | None], IMClientProtocol] | None = None,
+        request_id: str,
+        status_store: StatusStore,
+        svc_url: str,
         payload: VREPayload | None = None,
         **kwargs,
     ) -> None:
         self.payload = payload
         self.token = token
-        self._update_state = update_state
+        self._status_store = status_store
         self._request_id = request_id
-        self._im_factory = im_factory or self._default_im_factory
-        self._deployed_via_im = False
-        self.svc_url = self.setup_service().rstrip("/")
-        self.check_health()
+        # Resolution completes before construction, so an initialized VRE can
+        # always operate its provider without a setup/validation phase.
+        self.svc_url = svc_url.rstrip("/")
         for key, value in kwargs.items():
             setattr(self, key, value)
-
-    @abstractmethod
-    def get_default_service(self) -> str:
-        pass
 
     def get_healthcheck_url(self) -> str:
         """URL probed by check_health() to verify provider availability.
@@ -54,67 +53,41 @@ class VRE(ABC):
         """
         return self.svc_url
 
-    def check_health(self) -> None:
-        """Fail fast if the VRE provider for the resolved service is unavailable.
+    async def check_health(self) -> None:
+        """Fail fast if the provider for the resolved service is unavailable.
 
-        Skipped for services deployed via the Infrastructure Manager — their
-        URL does not exist before deployment.
+        The runner calls this only for non-IM services.
         """
-        if self._deployed_via_im:
-            return
-        check_service_alive(self.get_healthcheck_url())
+        await check_service_alive(self.get_healthcheck_url())
 
-    def setup_service(self) -> str:
-        rp = self._get_runtime_platform()
-        return self._resolve_service_url(rp)
-
-    def _get_runtime_platform(self) -> str | RuntimePlatform | None:
-        """Read runtimePlatform from the VRE payload workflow descriptor."""
-        if self.payload is not None:
-            return self.payload.workflow.runtime_platform
-        return None
-
-    def _resolve_service_url(self, dest: str | RuntimePlatform | None) -> str:
-        if dest is None:
-            return self.get_default_service()
-
-        # Plain string: direct URL (e.g. runtimePlatform: "https://usegalaxy.eu/")
-        if isinstance(dest, str):
-            return dest
-
-        # RuntimePlatform with installUrl – delegate to Infrastructure Manager.
-        if dest.install_url is not None:
-            logger.error(f"IM dest {dest}")
-            im_client = self._im_factory(self.token, self.update_task_status)  # type: ignore[arg-type]
-            if not isinstance(im_client, IMClientProtocol):
-                raise TypeError(
-                    "Injected IM factory must return an object implementing IMClientProtocol"
-                )
-            outputs = im_client.run_service(dest)
-            if outputs is None:
-                raise VREConfigurationError("Failed to deploy service via IM")
-            self._deployed_via_im = True
-            return outputs.get("url", self.get_default_service())
-
-        raise VREConfigurationError(f"Invalid runtimePlatform: {dest!r}")
-
-    def update_task_status(self, stage):
-        self._update_state(state="PROGRESS", meta={"stage": stage})
-
-    @staticmethod
-    def _default_im_factory(
-        token: str | None, update_task_status: Callable[[str], None]
-    ) -> IMClientProtocol:
-        return IM(token, update_task_status)
+    async def update_task_status(self, stage: str) -> None:
+        """Progress write into the status store; also the IM heartbeat —
+        every write refreshes ``updated_at`` (the janitor's liveness signal)."""
+        await self._status_store.update(
+            self._request_id, status=TaskStatus.PROGRESS, stage=stage
+        )
 
     @abstractmethod
-    def post(self):
+    async def post(self):
         pass
+
+    async def delete(self) -> None:
+        """Tear down remote state left behind by ``post()`` (services, jobs,
+        servers on shared infrastructure), if the VRE creates any.
+
+        Part of every VRE's contract alongside :meth:`post`: VREs that
+        provision remote state MUST override it with real teardown; VREs that
+        only produce a URL inherit this no-op. Called best-effort by
+        ``dispatch.delete_flow`` (errors are logged there, never raised).
+        """
+        logger.debug(
+            "delete() not implemented for %s — nothing to do", type(self).__name__
+        )
 
 
 class VREFactory:
     instance: "VREFactory | None" = None
-    table: dict[str, type] = {}
+    table: dict[str, tuple[type[VRE], str]] = {}
 
     def __new__(cls, *args, **kwargs):
         if not cls.instance:
@@ -124,30 +97,39 @@ class VREFactory:
     def is_registered(self, vre_type):
         return vre_type in self.table
 
-    def register(self, vre_type, cls):
+    def register(self, vre_type, cls, default_service: str):
         if self.is_registered(vre_type):
             raise ValueError(f"{vre_type} already registered")
-        self.table[vre_type] = cls
+        self.table[vre_type] = (cls, default_service)
 
     def __call__(
         self,
         token: str,
-        request_id: int,
-        update_state: Callable,
+        request_id: str,
+        status_store: StatusStore,
+        programming_language: str,
+        svc_url: str | None = None,
         payload: VREPayload | None = None,
         **kwargs,
-    ):
-        if payload is None:
-            raise ValueError("payload is required")
-        elang = payload.programming_language
-        if not self.is_registered(elang):
-            raise ValueError(f"Unsupported workflow language {elang}")
-        logger.debug(f"elang {elang}")
-        logger.debug(self.table[elang])
-        return self.table[elang](
+    ) -> VRE:
+        """Construct the provider for ``programming_language``.
+
+        Uses its registered default when no URL is given. Execution reads the
+        language from its payload; DELETE-time teardown reads the persisted
+        task kind because the crate is gone by then (v4 D1).
+        """
+        if not self.is_registered(programming_language):
+            raise ValueError(f"Unsupported workflow language {programming_language}")
+
+        vre_class, default_service = self.table[programming_language]
+        if svc_url is None:
+            svc_url = default_service
+        logger.debug(f"Selected VRE {vre_class}")
+        return vre_class(
             token=token,
             request_id=request_id,
-            update_state=update_state,
+            status_store=status_store,
+            svc_url=svc_url,
             payload=payload,
             **kwargs,
         )

@@ -2,63 +2,28 @@
 
 import json
 import os
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
+
 import pytest
 from requests.exceptions import HTTPError
-from unittest.mock import MagicMock, create_autospec, patch
-from vre_rocrate import OSCAR_PROGRAMMING_LANGUAGE
-from app.constants import OSCAR_DEFAULT_SERVICE
+
+from app.constants import OSCAR_DEFAULT_SERVICE, OSCAR_RUN_TIMEOUT
+from app.exceptions import ExternalServiceError, VREConfigurationError
+from app.status_store import InMemoryStatusStore
 from app.vres.oscar import VREOSCAR, OscarClient
-from app.exceptions import VREConfigurationError, ExternalServiceError
 from vre_rocrate import (
+    OSCAR_PROGRAMMING_LANGUAGE,
     VREPayload,
     WorkflowDescriptor,
     FileReference,
 )
 
+COWSAY_CRATE_URL = "https://github.com/grycap/oscar-hub/tree/main/crates/cowsay"
+COWSAY_RAW_BASE = (
+    "https://raw.githubusercontent.com/grycap/oscar-hub/main/crates/cowsay/"
+)
 
-def load_json(file_name):
-    """Load a json file from the test directory"""
-    abs_file_path = os.path.join(os.path.dirname(__file__), file_name)
-    with open(abs_file_path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def create_vre_with_client(payload, client, token="tok"):
-    with patch("app.vres.oscar.OscarClient", return_value=client):
-        return VREOSCAR(
-            token=token,
-            request_id=0,
-            update_state=MagicMock(),
-            payload=payload,
-        )
-
-
-@patch("app.vres.oscar.requests.get")
-def test_lifecycle(mock_get):
-    """Test OSCAR VRE post function"""
-    payload = VREPayload(
-        vre_type=OSCAR_PROGRAMMING_LANGUAGE,
-        programming_language=OSCAR_PROGRAMMING_LANGUAGE,
-        workflow=WorkflowDescriptor(
-            id="#workflow",
-            type="SoftwareSourceCode",
-            url="https://github.com/grycap/oscar-hub/tree/main/crates/cowsay",
-            runtime_platform="https://oscar.vre.eosc-data-commons.eu",
-        ),
-        files=[
-            FileReference(
-                id="https://example-files.online-convert.com/document/txt/example.txt",
-                name="simpletext_input",
-                encoding_format="text/txt",
-                url="https://example-files.online-convert.com/document/txt/example.txt",
-            ),
-        ],
-        raw_crate={},
-    )
-    client = create_autospec(OscarClient, instance=True)
-    vreoscar = create_vre_with_client(payload, client, token="dummy_token")
-    fdl = load_json("../fixtures/cowsay.json")
-    fdl_yaml = """functions:
+FDL_YAML = """functions:
   oscar:
     - oscar-replica:
         name: cowsay
@@ -75,30 +40,68 @@ def test_lifecycle(mock_get):
         isolation_level: SERVICE
         visibility: private
 """
-    script = fdl["script"]
 
-    def get_side_effect(url, **kwargs):
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        if url.endswith("fdl.yml"):
-            mock_resp.text = fdl_yaml
-        elif url.endswith("script.sh"):
-            mock_resp.text = script
-        elif url.endswith(".txt"):
-            mock_resp.text = "input file content"
-            mock_resp.content = b"input file content"
-        else:
-            mock_resp.status_code = 404
-            mock_resp.text = "Not Found"
-        return mock_resp
 
-    mock_get.side_effect = get_side_effect
+def load_json(file_name):
+    """Load a json file from the test directory"""
+    abs_file_path = os.path.join(os.path.dirname(__file__), file_name)
+    with open(abs_file_path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _oscar_client():
+    return create_autospec(OscarClient, instance=True)
+
+
+def create_vre_with_client(payload, client, token="tok"):
+    return VREOSCAR(
+        token=token,
+        request_id=0,
+        status_store=InMemoryStatusStore(),
+        svc_url=OSCAR_DEFAULT_SERVICE,
+        payload=payload,
+        oscar_client_factory=lambda _url, _token: client,
+    )
+
+
+async def test_lifecycle(httpx_mock):
+    """Fetch an OSCAR-Hub service, create and feed it, then tear it down
+    through the remembered delivered URL."""
+    fdl = load_json("../fixtures/cowsay.json")
+    httpx_mock.add_response(
+        method="GET", url=f"{COWSAY_RAW_BASE}fdl.yml", text=FDL_YAML
+    )
+    httpx_mock.add_response(
+        method="GET", url=f"{COWSAY_RAW_BASE}script.sh", text=fdl["script"]
+    )
+
+    payload = VREPayload(
+        vre_type=OSCAR_PROGRAMMING_LANGUAGE,
+        programming_language=OSCAR_PROGRAMMING_LANGUAGE,
+        workflow=WorkflowDescriptor(
+            id="#workflow",
+            type="SoftwareSourceCode",
+            url=COWSAY_CRATE_URL,
+            runtime_platform="https://oscar.vre.eosc-data-commons.eu",
+        ),
+        files=[
+            FileReference(
+                id="https://example-files.online-convert.com/document/txt/example.txt",
+                name="simpletext_input",
+                encoding_format="text/txt",
+                url="https://example-files.online-convert.com/document/txt/example.txt",
+            ),
+        ],
+        raw_crate={},
+    )
+    client = _oscar_client()
+    vreoscar = create_vre_with_client(payload, client, token="dummy_token")
 
     with patch("app.vres.oscar.secrets.token_hex", return_value="a1b2c3d4"):
-        result = vreoscar.post()
+        result = await vreoscar.post()
 
     service_name = "cowsay-a1b2c3d4"
-    assert result == OSCAR_DEFAULT_SERVICE
+    assert result == f"{OSCAR_DEFAULT_SERVICE}/system/services/{service_name}"
     created_service = client.create_service.call_args.args[0]
     assert created_service["name"] == service_name
     assert created_service["script"] == fdl["script"]
@@ -108,78 +111,85 @@ def test_lifecycle(mock_get):
         "https://example-files.online-convert.com/document/txt/example.txt",
         f"{service_name}/input/example.txt",
     )
-    requested_urls = [call.args[0] for call in mock_get.call_args_list]
+    requested_urls = [str(r.url) for r in httpx_mock.get_requests()]
     assert any(url.endswith("fdl.yml") for url in requested_urls)
     assert any(url.endswith("script.sh") for url in requested_urls)
     assert not any(url.endswith("ro-crate-metadata.json") for url in requested_urls)
 
+    await vreoscar.delete()
+    client.remove_service.assert_called_once_with(service_name)
+
 
 @pytest.mark.parametrize(
-    ("runtime_platform", "expected_endpoint"),
-    [
-        (None, OSCAR_DEFAULT_SERVICE),
-        ("https://oscar.custom.example", "https://oscar.custom.example"),
-    ],
+    "expected_endpoint",
+    [OSCAR_DEFAULT_SERVICE, "https://oscar.custom.example"],
 )
-def test_client_is_created_from_service_url_and_token(
-    runtime_platform, expected_endpoint
-):
-    payload = VREPayload(
-        vre_type=OSCAR_PROGRAMMING_LANGUAGE,
-        programming_language=OSCAR_PROGRAMMING_LANGUAGE,
-        workflow=WorkflowDescriptor(
-            id="#wf",
-            type="SoftwareSourceCode",
-            runtime_platform=runtime_platform,
-        ),
-        raw_crate={},
-    )
-    client = create_autospec(OscarClient, instance=True)
-    with patch("app.vres.oscar.OscarClient", return_value=client) as client_factory:
-        VREOSCAR(
-            token="dummy_token",
-            request_id=0,
-            update_state=MagicMock(),
-            payload=payload,
-        )
-    client_factory.assert_called_once_with(expected_endpoint, "dummy_token")
-
-
-def test_fdl_in_rocrate():
-    """Test missing OSCAR Hub directory URL in OSCAR VRE."""
+def test_client_is_created_from_service_url_and_token(expected_endpoint):
     payload = VREPayload(
         vre_type=OSCAR_PROGRAMMING_LANGUAGE,
         programming_language=OSCAR_PROGRAMMING_LANGUAGE,
         workflow=WorkflowDescriptor(id="#wf", type="SoftwareSourceCode"),
         raw_crate={},
     )
-    vreoscar = VREOSCAR(
+    client = _oscar_client()
+    with patch("app.vres.oscar.OscarClient", return_value=client) as client_factory:
+        VREOSCAR(
+            token="dummy_token",
+            request_id=0,
+            status_store=InMemoryStatusStore(),
+            svc_url=expected_endpoint,
+            payload=payload,
+        )
+    client_factory.assert_called_once_with(expected_endpoint, "dummy_token")
+
+
+async def test_delete_uses_delivered_url_without_fdl_fetch():
+    """A delivered_url hint requires no FDL download or resolution round-trip."""
+    delivered = f"{OSCAR_DEFAULT_SERVICE}/system/services/cowsay-a1b2c3d4"
+    client = _oscar_client()
+    client_factory = MagicMock(return_value=client)
+    vre = VREOSCAR(
         token="dummy_token",
         request_id=0,
-        update_state=MagicMock(),
-        payload=payload,
+        status_store=InMemoryStatusStore(),
+        svc_url=OSCAR_DEFAULT_SERVICE,
+        payload=VREPayload(
+            vre_type=OSCAR_PROGRAMMING_LANGUAGE,
+            programming_language=OSCAR_PROGRAMMING_LANGUAGE,
+            workflow=WorkflowDescriptor(id="#wf", type="SoftwareSourceCode"),
+            raw_crate={},
+        ),
+        oscar_client_factory=client_factory,
+        delivered_url=delivered,
     )
 
+    await vre.delete()
+
+    assert client_factory.call_args.args == (OSCAR_DEFAULT_SERVICE, "dummy_token")
+    client.remove_service.assert_called_once_with("cowsay-a1b2c3d4")
+
+
+async def test_fdl_in_rocrate():
+    """A missing OSCAR Hub directory URL is a configuration error."""
+    payload = VREPayload(
+        vre_type=OSCAR_PROGRAMMING_LANGUAGE,
+        programming_language=OSCAR_PROGRAMMING_LANGUAGE,
+        workflow=WorkflowDescriptor(id="#wf", type="SoftwareSourceCode"),
+        raw_crate={},
+    )
+    vreoscar = create_vre_with_client(payload, _oscar_client(), token="dummy_token")
+
     with pytest.raises(VREConfigurationError) as exc:
-        vreoscar._get_fdl_from_crate()
+        await vreoscar._get_fdl_from_crate()
     assert "Missing OSCAR Hub directory URL in workflow entity" == str(exc.value)
 
 
-@patch("app.vres.oscar.requests.get")
-def test_oscar_creation_error(mock_get):
-    def get_side_effect(url, **kwargs):
-        response = MagicMock(status_code=200)
-        if url.endswith("fdl.yml"):
-            response.text = (
-                "functions:\n  oscar:\n    - cluster:\n"
-                "        name: test_service\n        script: script.sh\n"
-            )
-        elif url.endswith("script.sh"):
-            response.text = "#!/bin/sh\necho test\n"
-        return response
-
-    mock_get.side_effect = get_side_effect
-    client = create_autospec(OscarClient, instance=True)
+async def test_oscar_creation_error(httpx_mock):
+    httpx_mock.add_response(method="GET", url="http://some-url/fdl.yml", text=FDL_YAML)
+    httpx_mock.add_response(
+        method="GET", url="http://some-url/script.sh", text="#!/bin/sh\necho test\n"
+    )
+    client = _oscar_client()
     client.create_service.side_effect = RuntimeError("Bad Request")
 
     payload = VREPayload(
@@ -193,11 +203,11 @@ def test_oscar_creation_error(mock_get):
     vreoscar = create_vre_with_client(payload, client, token="dummy_token")
 
     with pytest.raises(ExternalServiceError) as exc:
-        vreoscar.post()
+        await vreoscar.post()
     assert "Error creating OSCAR service: Bad Request" == str(exc.value)
 
 
-def test_script_fetch_error():
+async def test_script_fetch_error():
     payload = VREPayload(
         vre_type=OSCAR_PROGRAMMING_LANGUAGE,
         programming_language=OSCAR_PROGRAMMING_LANGUAGE,
@@ -206,29 +216,26 @@ def test_script_fetch_error():
         ),
         raw_crate={},
     )
-    vreoscar = VREOSCAR(
-        token="dummy_token",
-        request_id=0,
-        update_state=MagicMock(),
-        payload=payload,
-    )
+    vreoscar = create_vre_with_client(payload, _oscar_client(), token="dummy_token")
     fdl = "functions:\n  oscar:\n    - cluster:\n" "        name: test-service\n"
 
-    with patch.object(vreoscar, "_fetch_file", side_effect=[fdl, RuntimeError()]):
+    with patch.object(
+        vreoscar, "_fetch_file", new=AsyncMock(side_effect=[fdl, RuntimeError()])
+    ):
         with pytest.raises(VREConfigurationError) as exc:
-            vreoscar._get_fdl_from_crate()
+            await vreoscar._get_fdl_from_crate()
 
     assert "Failed to fetch OSCAR script" == str(exc.value)
 
 
-def test_synchronous_service_uses_run():
+async def test_synchronous_service_uses_run():
     payload = VREPayload(
         vre_type=OSCAR_PROGRAMMING_LANGUAGE,
         programming_language=OSCAR_PROGRAMMING_LANGUAGE,
         workflow=WorkflowDescriptor(
             id="#workflow",
             type="SoftwareSourceCode",
-            url="https://github.com/grycap/oscar-hub/tree/main/crates/cowsay",
+            url=COWSAY_CRATE_URL,
         ),
         files=[
             FileReference(
@@ -240,7 +247,7 @@ def test_synchronous_service_uses_run():
         ],
         raw_crate={},
     )
-    client = create_autospec(OscarClient, instance=True)
+    client = _oscar_client()
     vreoscar = create_vre_with_client(payload, client, token="dummy_token")
     fdl = {
         "name": "cowsay-a1b2c3d4",
@@ -248,13 +255,13 @@ def test_synchronous_service_uses_run():
         "script": "#!/bin/sh\necho test\n",
     }
 
-    with patch.object(vreoscar, "_get_fdl_from_crate", return_value=fdl):
-        vreoscar.post()
+    with patch.object(vreoscar, "_get_fdl_from_crate", new=AsyncMock(return_value=fdl)):
+        await vreoscar.post()
 
     run_args = client.run_service.call_args
     assert run_args.args == ("cowsay-a1b2c3d4",)
-    assert os.path.basename(run_args.kwargs["file_content"]) == b'{"message": "Hello"}'
-    assert run_args.kwargs["timeout"] == 300
+    assert run_args.kwargs["file_content"] == b'{"message": "Hello"}'
+    assert run_args.kwargs["timeout"] == OSCAR_RUN_TIMEOUT
     client.upload_url.assert_not_called()
 
 
@@ -275,14 +282,12 @@ def test_client_create_existing_service(requests_mock):
         OscarClient(ENDPOINT, "tok").create_service({"name": "svc"})
 
 
-def test_client_remove_and_run_service(requests_mock, tmp_path):
+def test_client_remove_and_run_service(requests_mock):
     delete = requests_mock.delete(f"{ENDPOINT}/system/services/svc")
     run = requests_mock.post(f"{ENDPOINT}/run/svc", text="ok")
     client = OscarClient(ENDPOINT, "tok")
     client.remove_service("svc")
     assert delete.called
-    input_file = tmp_path / "in.txt"
-    input_file.write_bytes(b"hello")
     client.run_service("svc", file_content=b"hello", timeout=5)
     assert run.last_request.body == b"aGVsbG8="
 
@@ -331,8 +336,8 @@ def test_client_upload_url_download_error(requests_mock):
             )
 
 
-def test_async_uploads_attempt_all_files_and_raise_when_one_fails():
-    payload = VREPayload(
+def _two_file_payload():
+    return VREPayload(
         vre_type=OSCAR_PROGRAMMING_LANGUAGE,
         programming_language=OSCAR_PROGRAMMING_LANGUAGE,
         workflow=WorkflowDescriptor(id="#wf", type="SoftwareSourceCode"),
@@ -352,47 +357,30 @@ def test_async_uploads_attempt_all_files_and_raise_when_one_fails():
         ],
         raw_crate={},
     )
-    client = create_autospec(OscarClient, instance=True)
+
+
+async def test_async_uploads_attempt_all_files_and_raise_when_one_fails():
+    client = _oscar_client()
     client.upload_url.side_effect = [RuntimeError("upload failed"), None]
-    vre = create_vre_with_client(payload, client)
+    vre = create_vre_with_client(_two_file_payload(), client)
 
     with pytest.raises(
         ExternalServiceError, match="One or more OSCAR input files failed to upload"
     ):
-        vre._upload_input_files(
+        await vre._upload_input_files(
             "svc", {"input": [{"provider": "minio", "path": "bucket/in"}]}
         )
 
     assert client.upload_url.call_count == 2
 
 
-def test_async_upload_exception_does_not_skip_later_files():
-    payload = VREPayload(
-        vre_type=OSCAR_PROGRAMMING_LANGUAGE,
-        programming_language=OSCAR_PROGRAMMING_LANGUAGE,
-        workflow=WorkflowDescriptor(id="#wf", type="SoftwareSourceCode"),
-        files=[
-            FileReference(
-                id="https://files.example.org/one.txt",
-                name="one.txt",
-                encoding_format="text/plain",
-                url="https://files.example.org/one.txt",
-            ),
-            FileReference(
-                id="https://files.example.org/two.txt",
-                name="two.txt",
-                encoding_format="text/plain",
-                url="https://files.example.org/two.txt",
-            ),
-        ],
-        raw_crate={},
-    )
-    client = create_autospec(OscarClient, instance=True)
+async def test_async_upload_exception_does_not_skip_later_files():
+    client = _oscar_client()
     client.upload_url.side_effect = [RuntimeError("upload failed"), True]
-    vre = create_vre_with_client(payload, client)
+    vre = create_vre_with_client(_two_file_payload(), client)
 
     with pytest.raises(ExternalServiceError):
-        vre._upload_input_files(
+        await vre._upload_input_files(
             "svc", {"input": [{"provider": "minio", "path": "bucket/in"}]}
         )
 
@@ -419,23 +407,28 @@ def test_enforce_input_bucket_overrides_user_supplied_bucket():
     assert fdl_json["input"][3]["path"] == "unchanged/in"
 
 
-def test_post_removes_created_service_after_invocation_failure():
+async def test_post_removes_created_service_after_invocation_failure():
     payload = VREPayload(
         vre_type=OSCAR_PROGRAMMING_LANGUAGE,
         programming_language=OSCAR_PROGRAMMING_LANGUAGE,
         workflow=WorkflowDescriptor(id="#wf", type="SoftwareSourceCode"),
         raw_crate={},
     )
-    client = create_autospec(OscarClient, instance=True)
+    client = _oscar_client()
     vre = create_vre_with_client(payload, client)
     fdl = {
         "name": "svc-deadbeef",
         "input": [{"provider": "minio", "path": "svc-deadbeef/in"}],
     }
-    with patch.object(vre, "_get_fdl_from_crate", return_value=fdl), patch.object(
-        vre, "_upload_input_files", side_effect=ExternalServiceError("upload failed")
+    with (
+        patch.object(vre, "_get_fdl_from_crate", new=AsyncMock(return_value=fdl)),
+        patch.object(
+            vre,
+            "_upload_input_files",
+            new=AsyncMock(side_effect=ExternalServiceError("upload failed")),
+        ),
     ):
         with pytest.raises(ExternalServiceError, match="upload failed"):
-            vre.post()
+            await vre.post()
 
     client.remove_service.assert_called_once_with("svc-deadbeef")

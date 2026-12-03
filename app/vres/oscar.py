@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -10,6 +11,7 @@ import requests
 import yaml
 
 from .base_vre import VRE, vre_factory
+from app import http as app_http
 from app.exceptions import (
     VREConfigurationError,
     ExternalServiceError,
@@ -144,19 +146,13 @@ class OscarClient:
 
 
 class VREOSCAR(VRE):
-    def __init__(
-        self,
-        token=None,
-        **kwargs,
-    ):
+    def __init__(self, token=None, oscar_client_factory=None, **kwargs):
         super().__init__(token=token, **kwargs)
+        self._oscar_client_factory = oscar_client_factory or OscarClient
+        self.client = self._oscar_client_factory(self.svc_url, self.token)
         self.fdl_json = None
-        self.client = OscarClient(self.svc_url, self.token)
 
-    def get_default_service(self):
-        return OSCAR_DEFAULT_SERVICE
-
-    def _get_fdl_from_crate(self):
+    async def _get_fdl_from_crate(self):
         if self.fdl_json:
             return self.fdl_json
 
@@ -171,11 +167,11 @@ class VREOSCAR(VRE):
         script_url = urljoin(crate_base_url, "script.sh")
 
         try:
-            fdl = yaml.safe_load(self._fetch_file(fdl_url))
+            fdl = yaml.safe_load(await self._fetch_file(fdl_url))
         except yaml.YAMLError as ex:
             raise VREConfigurationError("Invalid FDL YAML in OSCAR Hub crate") from ex
         try:
-            script = self._fetch_file(script_url)
+            script = await self._fetch_file(script_url)
         except Exception as ex:
             raise VREConfigurationError("Failed to fetch OSCAR script") from ex
 
@@ -245,10 +241,9 @@ class VREOSCAR(VRE):
             raise VREConfigurationError("Missing service name in OSCAR FDL")
         return service
 
-    def _fetch_file(self, url, as_binary=False):
+    async def _fetch_file(self, url, as_binary=False):
         try:
-            response = requests.get(url, timeout=60)
-            response.raise_for_status()
+            response = await app_http.get(url, timeout=60)
             if as_binary:
                 return response.content
             return response.text
@@ -258,34 +253,38 @@ class VREOSCAR(VRE):
     def _service_is_async(self, fdl_json):
         return "input" in fdl_json
 
-    def post(self):
-        fdl_json = self._get_fdl_from_crate()
+    async def post(self):
+        url = self.svc_url
+        fdl_json = await self._get_fdl_from_crate()
         self.fdl_json = fdl_json
         service_name = fdl_json["name"]
 
-        self.update_task_status(f"Creating OSCAR service {service_name}")
+        await self.update_task_status(f"Creating OSCAR service {service_name}")
         logger.debug(f"FDL: {json.dumps(fdl_json)}")
         try:
-            self.client.create_service(fdl_json)
+            await asyncio.to_thread(self.client.create_service, fdl_json)
         except Exception as ex:
             raise ExternalServiceError(f"Error creating OSCAR service: {ex}") from ex
 
-        self.update_task_status(f"Invoking OSCAR service {service_name}")
+        await self.update_task_status(f"Invoking OSCAR service {service_name}")
         try:
             if self._service_is_async(fdl_json):
-                self._upload_input_files(service_name, fdl_json)
+                await self._upload_input_files(service_name, fdl_json)
             else:
-                self._invoke_service(service_name, self.payload.oscar_input_files)
+                await self._invoke_service(service_name, self.payload.oscar_input_files)
         except Exception as ex:
             logger.error(
                 f"Deleting OSCAR service {service_name} due to invocation errors: {ex}"
             )
-            self.client.remove_service(service_name)
-            raise ex
+            await asyncio.to_thread(self.client.remove_service, service_name)
+            raise
 
-        return self.svc_url
+        # Persist exactly what teardown must delete: the cluster root alone
+        # would lose the generated service name.
+        self.delivered_url = f"{url}/system/services/{service_name}"
+        return self.delivered_url
 
-    def _upload_input_files(self, service_name, service):
+    async def _upload_input_files(self, service_name, service):
         files = self.payload.oscar_input_files
         inputs = service.get("input")
         if not isinstance(inputs, list) or not inputs:
@@ -319,7 +318,8 @@ class VREOSCAR(VRE):
             )
             logger.debug(f"Uploading OSCAR input file {filename}")
             try:
-                self.client.upload_url(
+                await asyncio.to_thread(
+                    self.client.upload_url,
                     service_name,
                     provider,
                     file_reference.url,
@@ -332,20 +332,22 @@ class VREOSCAR(VRE):
         if not all_upload_successful:
             raise ExternalServiceError("One or more OSCAR input files failed to upload")
 
-    def _get_file_content(self, file_reference):
+    async def _get_file_content(self, file_reference):
         content = file_reference.properties.get("content")
         if content is None:
             source = file_reference.url or file_reference.id
-            content = self._fetch_file(source, as_binary=True)
+            content = await self._fetch_file(source, as_binary=True)
         return content
 
-    def _invoke_service(self, service_name, files):
+    async def _invoke_service(self, service_name, files):
         all_invoke_successful = True
         for file_reference in files:
             try:
-                self.client.run_service(
+                content = await self._get_file_content(file_reference)
+                await asyncio.to_thread(
+                    self.client.run_service,
                     service_name,
-                    file_content=self._get_file_content(file_reference),
+                    file_content=content,
                     timeout=OSCAR_RUN_TIMEOUT,
                 )
                 logger.debug(f"OSCAR service {service_name} invoked successfully")
@@ -356,5 +358,26 @@ class VREOSCAR(VRE):
         if not all_invoke_successful:
             raise ExternalServiceError("One or more OSCAR service invocations failed")
 
+    async def delete(self):
+        # Prefer the delivered URL (runner hint, or remembered by post()):
+        # the service name is its basename, so teardown needs no FDL
+        # re-download and no service-resolution round-trip. The crate
+        # fallback exists for direct same-instance use without either.
+        delivered = getattr(self, "delivered_url", None)
+        if delivered:
+            service_name = delivered.rstrip("/").rsplit("/", 1)[-1]
+            url = delivered.rsplit("/system/services/", 1)[0]
+        else:
+            fdl_json = await self._get_fdl_from_crate()
+            service_name = fdl_json["name"]
+            url = self.svc_url
 
-vre_factory.register(OSCAR_PROGRAMMING_LANGUAGE, VREOSCAR)
+        logger.info(f"Deleting OSCAR service {service_name}")
+        client = self._oscar_client_factory(url, self.token)
+        try:
+            await asyncio.to_thread(client.remove_service, service_name)
+        except Exception as ex:
+            raise ExternalServiceError(f"Error deleting OSCAR service: {ex}") from ex
+
+
+vre_factory.register(OSCAR_PROGRAMMING_LANGUAGE, VREOSCAR, OSCAR_DEFAULT_SERVICE)

@@ -1,8 +1,9 @@
 from .base_vre import VRE, vre_factory
 import hashlib
 import json
-import requests
+import httpx
 import logging
+import requests
 import uuid
 from vre_rocrate import SCIENCEMESH_PROGRAMMING_LANGUAGE
 from app.constants import (
@@ -11,6 +12,7 @@ from app.constants import (
 )
 from app.config import settings
 from app.exceptions import MissingOCMParameters, ScienceMeshAPIError
+from app import http as app_http
 from .utils.http_signature import OCMSignatureAuth, load_signing_key
 from .utils.token_utils import extract_user_from_token
 
@@ -20,30 +22,31 @@ SERVICE_DEEP_LINK = "/files/data-repositories"
 
 
 class VREScienceMesh(VRE):
-    def get_default_service(self):
-        return f"https://{SCIENCEMESH_DEFAULT_DOMAIN}"
-
-    def post(self):
+    async def post(self):
+        svc_url = self.svc_url
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        data = self.create_ocm_share_request()
+        data = await self.create_ocm_share_request()
         auth = OCMSignatureAuth(load_signing_key(settings.ocm_signing_key_file))
 
+        # OCMSignatureAuth implements requests.AuthBase. Sign the exact
+        # serialized request offline, then send those bytes through httpx.
+        prepared = requests.Request(
+            "POST", f"{svc_url}/ocm/shares", headers=headers, json=data
+        ).prepare()
+        prepared = auth(prepared)
+
         try:
-            logger.info(f"{self.__class__.__name__}: calling {self.svc_url}")
-            response = requests.post(
-                f"{self.svc_url}/ocm/shares",
-                headers=headers,
-                json=data,
-                auth=auth,
+            logger.info(f"{self.__class__.__name__}: calling {svc_url}")
+            response = await app_http.post(
+                prepared.url, headers=prepared.headers, content=prepared.body
             )
             logger.info(f"{self.__class__.__name__}: returned {response.text}")
-            response.raise_for_status()
-        except requests.RequestException as e:
+        except httpx.HTTPError as e:
             logger.error(f"{self.__class__.__name__}: API request failed: {e}")
             raise ScienceMeshAPIError("ScienceMesh API call failed") from e
-        return self.svc_url + SERVICE_DEEP_LINK
+        return svc_url + SERVICE_DEEP_LINK
 
-    def create_ocm_share_request(self):
+    async def create_ocm_share_request(self):
         pkg = self.payload
         receiver_param = pkg.input_by_name(SCM_SHARE_WITH_INPUT_PARAM)
         receiver = receiver_param.default_value if receiver_param else None
@@ -52,7 +55,7 @@ class VREScienceMesh(VRE):
                 f"Missing required parameter '{SCM_SHARE_WITH_INPUT_PARAM}' to dispatch via OCM to a ScienceMesh VRE"
             )
 
-        # Extract sender/owner from access token (EGI Check-in federation backend)
+        # Extract sender/owner from access token (verified locally)
         token_user = extract_user_from_token(self.token)
         sender_userid = token_user.sub
         sender_name = token_user.name or token_user.sub
@@ -104,4 +107,8 @@ class VREScienceMesh(VRE):
         return sender_userid + "@" + ocm_sending_server
 
 
-vre_factory.register(SCIENCEMESH_PROGRAMMING_LANGUAGE, VREScienceMesh)
+vre_factory.register(
+    SCIENCEMESH_PROGRAMMING_LANGUAGE,
+    VREScienceMesh,
+    f"https://{SCIENCEMESH_DEFAULT_DOMAIN}",
+)

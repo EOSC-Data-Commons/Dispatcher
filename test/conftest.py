@@ -3,7 +3,7 @@ import base64
 import time
 from pathlib import Path
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
@@ -17,6 +17,7 @@ from fixtures.dummy_crate import (
     ONE_DATA_FILE,
 )
 from app.constants import SCIENCEMESH_DEFAULT_DOMAIN
+from app.status_store import InMemoryStatusStore
 from app.vres.galaxy import VREGalaxy
 from app.vres.binder import VREBinder
 from app.vres.sciencemesh import (
@@ -35,7 +36,6 @@ from vre_rocrate import (
     FileReference,
     FormalParameter,
 )
-from app.services.im import IM
 
 pytest_plugins = ["pytest_asyncio"]
 
@@ -237,10 +237,10 @@ def galaxy_vre(dummy_galaxy_crate):
     vre = VREGalaxy(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://usegalaxy.eu/",
         payload=_build_payload(dummy_galaxy_crate, GALAXY_PROGRAMMING_LANGUAGE),
     )
-    vre.svc_url = "https://usegalaxy.eu/"
     return vre
 
 
@@ -249,10 +249,10 @@ def galaxy_vre_onedata(dummy_galaxy_crate_onedata):
     vre = VREGalaxy(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://usegalaxy.eu/",
         payload=_build_payload(dummy_galaxy_crate_onedata, GALAXY_PROGRAMMING_LANGUAGE),
     )
-    vre.svc_url = "https://usegalaxy.eu/"
     return vre
 
 
@@ -281,10 +281,10 @@ def binder_vre(dummy_binder_crate):
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=_build_payload(dummy_binder_crate, BINDER_PROGRAMMING_LANGUAGE),
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -307,10 +307,10 @@ def binder_vre_with_doi():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -333,10 +333,10 @@ def binder_vre_github_only():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -359,10 +359,10 @@ def binder_vre_github_with_branch():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -390,10 +390,10 @@ def binder_vre_not_repo_only():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -427,10 +427,10 @@ def binder_vre_not_repo_only_with_remote():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -453,10 +453,10 @@ def binder_vre_no_url():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -479,10 +479,10 @@ def binder_vre_gitlab_only():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -505,10 +505,10 @@ def binder_vre_zenodo_url():
     vre = VREBinder(
         token="test-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://mybinder.org",
         payload=package,
     )
-    vre.svc_url = "https://mybinder.org"
     return vre
 
 
@@ -579,10 +579,10 @@ def sciencemesh_vre(ocm_signing_key):
     vre = VREScienceMesh(
         token="test-access-token",
         request_id=0,
-        update_state=None,
+        status_store=InMemoryStatusStore(),
+        svc_url="https://sciencemesh.example.org",
         payload=package,
     )
-    vre.svc_url = "https://sciencemesh.example.org"
     vre.SERVICE_DEEP_LINK = SERVICE_DEEP_LINK
     return vre
 
@@ -631,14 +631,21 @@ def mock_token_user():
 
 
 @pytest.fixture
-def mock_requests_post():
-    with patch("requests.post") as _mock:
-        yield _mock
-
-
-@pytest.fixture
-def im_service(mock_settings):
-    im = IM("test_token")
-    im.client = Mock()
-    im.inf_id = "test_inf_id"
-    return im
+def mock_settings(monkeypatch):
+    """IM-related settings used by the async IM wrapper tests."""
+    monkeypatch.setattr(settings, "im_endpoint", "http://test.endpoint")
+    monkeypatch.setattr(
+        settings,
+        "im_cloud_provider",
+        {
+            "type": "openstack",
+            "host": "test.host",
+            "username": "test_user",
+            "auth_version": "3.x_oidc_access_token",
+            "tenant": "test_tenant",
+        },
+    )
+    monkeypatch.setattr(settings, "im_max_time", 600)
+    monkeypatch.setattr(settings, "im_max_retries", 5)
+    monkeypatch.setattr(settings, "im_sleep", 1)
+    yield settings

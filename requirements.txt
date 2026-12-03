@@ -1,35 +1,27 @@
 asgiref==3.8.1
-aiohttp
 aiofiles==23.1.0
-celery==5.4.0
 #Jinja2==3.1.2
 #jinja2-cli
-pytest==7.2.2
-redis>=6.1.0
+pytest>=8,<10
 requests
 PyYAML>=6.0,<7.0
 boto3
 uvicorn==0.21.1
 httpx>=0.27,<1
-aiosqlite>=0.22,<1
 tenacity>=8.2
+aiosqlite>=0.22,<1
 fastapi-sso==0.23.0
 PyJWT[crypto]>=2.10.1
 fastapi[standard]>=0.113.0,<0.114.0
 pydantic>=2.7.0,<3.0.0
-im-client==1.8.4
-# The async IM client (imclient.AsyncIMClient, app/services/im_async.py) is
-# consumed from the IM repo: currently its local branch feature/async-client
-# at ../im-client (install editable: `pip install -e ../im-client`). The PyPI
-# release above only ships the synchronous client; app.services.im_async
-# raises a clean IMError when only that is installed, and its unit tests
-# inject a fake wire client, so CI stays green either way.
+# Install AsyncIMClient from im-client master until an async-capable PyPI release exists.
+im-client @ git+https://github.com/grycap/im-client.git@master
 pydantic-settings
 cryptography
-pytest-asyncio>=0.20.0
-pytest-httpx>=0.30
+pytest-asyncio>=1.0
 black>=25.1.0
 GitPython>=3.1.46
+pytest-httpx>=0.30
 requests-mock>=1.12.1
 # Pin to a version tag of vre_rocrate (never @master).
 # Bump when bumping the dispatcher release; develop against lib master via editable install.

@@ -16,6 +16,7 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 sys.path.insert(0, project_root)
 
 from app.vres.base_vre import vre_factory
+from app.status_store import InMemoryStatusStore
 from app.vres.sciencemesh import VREScienceMesh
 
 
@@ -39,14 +40,24 @@ def main():
 
     # Create VREScienceMesh instance
     try:
-        vre = vre_factory(crate)
-        print(f"Service URL: {vre.get_default_service()}")
+        import asyncio
+        from vre_rocrate import VREPayloadBuilder
+
+        payload = VREPayloadBuilder.build(crate)
+        vre = vre_factory(
+            token="dummy-token",
+            request_id="manual-test",
+            status_store=InMemoryStatusStore(),
+            programming_language=payload.programming_language,
+            payload=payload,
+        )
+        print(f"Service URL: {vre.svc_url}")
     except Exception as e:
         print(f"Error creating VREScienceMesh: {e}")
         return
 
     try:
-        vre.post()
+        asyncio.run(vre.post())
 
         # Verify the share was received
         time.sleep(1)
