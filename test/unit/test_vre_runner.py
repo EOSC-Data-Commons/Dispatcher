@@ -176,11 +176,8 @@ async def test_prebuilt_payload_is_used_directly(store, registry):
             return await super().run(
                 rp, heartbeat=heartbeat, on_inf_created=on_inf_created
             )
+    fake = _Observing(outputs={"url": "https://vre.example"})
 
-    httpx_landing = "https://vre.example/api/workflow_landings"
-    # no landing call happens because FakeAsyncIM returns outputs whose url
-    # the galaxy VRE then posts to... register nothing and rely on failure?
-    # Instead use a runtimePlatform-less payload variant.
     payload.workflow.runtime_platform = None
 
     await execute_flow(
@@ -189,6 +186,7 @@ async def test_prebuilt_payload_is_used_directly(store, registry):
         registry=registry,
         token="tok",
         payload=payload,
+        im_factory=lambda token: fake
     )
 
     record = await store.get("task-1")
