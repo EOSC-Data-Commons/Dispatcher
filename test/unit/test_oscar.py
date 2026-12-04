@@ -399,7 +399,7 @@ def test_async_upload_exception_does_not_skip_later_files():
     assert client.upload_url.call_count == 2
 
 
-def test_enforce_input_bucket_overrides_user_supplied_bucket():
+def test_enforce_bucket_overrides_user_supplied_bucket():
     """An FDL cannot point to an arbitrary bucket; it must use the service name."""
     fdl_json = {
         "name": "svc-a1b2c3d4",
@@ -409,14 +409,25 @@ def test_enforce_input_bucket_overrides_user_supplied_bucket():
             {"provider": "minio", "path": "no-key-bucket"},
             {"provider": "webdav", "path": "unchanged/in"},
         ],
+        "output": [
+            {"storage_provider": "minio", "path": "attacker-bucket/out"},
+            {"provider": "s3.mybucket", "path": "other-bucket/nested/out"},
+            {"provider": "minio", "path": "no-key-bucket"},
+            {"provider": "webdav", "path": "unchanged/out"},
+        ],
     }
 
-    VREOSCAR._enforce_input_bucket(fdl_json, "svc-a1b2c3d4")
+    VREOSCAR._enforce_bucket(fdl_json, "svc-a1b2c3d4")
 
     assert fdl_json["input"][0]["path"] == "svc-a1b2c3d4/in"
     assert fdl_json["input"][1]["path"] == "svc-a1b2c3d4/in"
     assert fdl_json["input"][2]["path"] == "svc-a1b2c3d4/no-key-bucket"
     assert fdl_json["input"][3]["path"] == "unchanged/in"
+
+    assert fdl_json["output"][0]["path"] == "svc-a1b2c3d4/out"
+    assert fdl_json["output"][1]["path"] == "svc-a1b2c3d4/out"
+    assert fdl_json["output"][2]["path"] == "svc-a1b2c3d4/no-key-bucket"
+    assert fdl_json["output"][3]["path"] == "unchanged/out"
 
 
 def test_post_removes_created_service_after_invocation_failure():
