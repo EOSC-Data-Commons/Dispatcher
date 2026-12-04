@@ -286,12 +286,11 @@ class VREOSCAR(VRE):
         self.delivered_url = f"{url}/system/services/{service_name}"
         return self.delivered_url
 
-    async def _get_file_name(self, file_reference):
-        if file_reference.name:
-            filename = os.path.basename(file_reference.name)
-            if re.match(r"^[^./\\]+(\.[^./\\]+)+$", filename):
-                return filename
-        return os.path.basename(urlparse(file_reference.url).path)
+    def _get_file_name(self, file_reference):
+        filename = os.path.basename(file_reference.name) if file_reference.name else ""
+        if re.match(r"^[^./\\]+(\.[^./\\]+)+$", filename):
+            return filename
+        return os.path.basename(urlparse(file_reference.url).path) or filename
 
     async def _upload_input_files(self, service_name, service):
         files = self.payload.oscar_input_files
