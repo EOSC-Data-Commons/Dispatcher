@@ -181,15 +181,16 @@ class VREOSCAR(VRE):
         service_name = f'{fdl_json["name"]}-{secrets.token_hex(4)}'
         fdl_json["name"] = service_name
 
-        # Check input paths to avoid setting the bucket name
-        self._enforce_input_bucket(fdl_json, service_name)
+        # Check input and output paths to avoid setting the bucket name
+        self._enforce_bucket(fdl_json, service_name)
 
         return fdl_json
 
     @staticmethod
-    def _enforce_input_bucket(fdl_json, service_name):
+    def _enforce_bucket(fdl_json, service_name):
         inputs = fdl_json.get("input", [])
-        for item in inputs:
+        outputs = fdl_json.get("output", [])
+        for item in inputs + outputs:
             provider = item.get("storage_provider", item.get("provider", "minio"))
             if provider == "minio":
                 provider = "minio.default"
