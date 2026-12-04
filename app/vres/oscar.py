@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import os
+import re
 import secrets
 from urllib.parse import urljoin, urlparse
 
@@ -286,6 +287,13 @@ class VREOSCAR(VRE):
 
         return self.svc_url
 
+    def _get_file_name(self, file_reference):
+        if file_reference.name:
+            filename = os.path.basename(file_reference.name)
+            if re.match(r"^[^./\\]+(\.[^./\\]+)+$", filename):
+                return filename
+        return os.path.basename(urlparse(file_reference.url).path)
+
     def _upload_input_files(self, service_name, service):
         files = self.payload.oscar_input_files
         inputs = service.get("input")
@@ -314,10 +322,7 @@ class VREOSCAR(VRE):
 
         all_upload_successful = True
         for file_reference in files:
-            filename = (
-                os.path.basename(urlparse(file_reference.url).path)
-                or file_reference.name
-            )
+            filename = self._get_file_name(file_reference)
             logger.debug(f"Uploading OSCAR input file {filename}")
             try:
                 self.client.upload_url(
