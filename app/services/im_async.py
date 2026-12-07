@@ -286,7 +286,7 @@ class AsyncIM:
         raise IMError(msg)
 
     async def _log_contmsg(self) -> str | None:
-        """Log the deployment log (contmsg) and return it, or None when it
+        """Log the deployment log (contmsg) and return it, or empty string when it
         cannot be fetched."""
         try:
             inflog = await self._client.get_infra_property(self.inf_id, "contmsg")
