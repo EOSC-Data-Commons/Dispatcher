@@ -280,8 +280,7 @@ class AsyncIM:
         logger.error(msg)
 
         inflog = await self._log_contmsg()
-        if inflog:
-            msg += f" Deployment log: {inflog}"
+        msg += inflog
 
         await self._destroy_after_error()
         raise IMError(msg)
@@ -292,10 +291,10 @@ class AsyncIM:
         try:
             inflog = await self._client.get_infra_property(self.inf_id, "contmsg")
             logger.error("Deployment log: %s", inflog)
-            return inflog
+            return f" Deployment log: {inflog}"
         except Exception as exc:
             logger.exception("Error getting deployment log: %s", exc)
-            return None
+            return ""
 
     async def _destroy_after_error(self) -> None:
         try:
