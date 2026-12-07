@@ -3,6 +3,9 @@ GALAXY_WORKFLOW_TARGET_TYPE = "trs_url"
 GALAXY_PUBLIC_DEFAULT = False
 WORKFLOWHUB_TRS_API = "https://workflowhub.eu/ga4gh/trs/v2"
 
+RRP_PROGRAMMING_LANGUAGE = "https://rrp-eosc.ethz.ch"
+RRP_DEFAULT_SERVICE = "https://rrp-eosc.ethz.ch"
+
 BINDER_DEFAULT_SERVICE = "https://mybinder.org"
 
 SCIENCEMESH_DEFAULT_DOMAIN = "eosc.cernbox.cern.ch"
