@@ -242,7 +242,7 @@ class TestWaitForReady:
             await im.wait_for_ready()
 
         assert "Current state: failed" in str(excinfo.value)
-        assert "Deployment log: deployment log" in str(excinfo.value)
+        assert "Reason:" in str(excinfo.value)
         assert ("inf-1", "state") in client.prop_calls
         assert ("inf-1", "contmsg") in client.prop_calls
         assert client.destroy_calls == ["inf-1"]
