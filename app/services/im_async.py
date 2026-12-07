@@ -279,19 +279,18 @@ class AsyncIM:
             msg += "(Timeout)"
         logger.error(msg)
 
-        inflog = await self._log_contmsg()
-        msg += inflog
+        reason = await self._get_error_log()
+        msg += reason
 
         await self._destroy_after_error()
         raise IMError(msg)
 
-    async def _log_contmsg(self) -> str | None:
-        """Log the deployment log (contmsg) and return it, or empty string when it
-        cannot be fetched."""
+    async def _get_error_log(self) -> str | None:
+        """Fetch error reason, log and empty string when it cannot be fetched."""
         try:
             inflog = await self._client.get_infra_property(self.inf_id, "contmsg")
             logger.error("Deployment log: %s", inflog)
-            return f" Deployment log: {inflog}"
+            return f" Reason: {inflog}"
         except Exception as exc:
             logger.exception("Error getting deployment log: %s", exc)
             return ""
