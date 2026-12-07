@@ -3,6 +3,7 @@ import base64
 import json
 import logging
 import os
+import re
 import secrets
 from urllib.parse import urljoin, urlparse
 
@@ -181,15 +182,16 @@ class VREOSCAR(VRE):
         service_name = f'{fdl_json["name"]}-{secrets.token_hex(4)}'
         fdl_json["name"] = service_name
 
-        # Check input paths to avoid setting the bucket name
-        self._enforce_input_bucket(fdl_json, service_name)
+        # Check input and output paths to avoid setting the bucket name
+        self._enforce_bucket(fdl_json, service_name)
 
         return fdl_json
 
     @staticmethod
-    def _enforce_input_bucket(fdl_json, service_name):
+    def _enforce_bucket(fdl_json, service_name):
         inputs = fdl_json.get("input", [])
-        for item in inputs:
+        outputs = fdl_json.get("output", [])
+        for item in inputs + outputs:
             provider = item.get("storage_provider", item.get("provider", "minio"))
             if provider == "minio":
                 provider = "minio.default"
@@ -284,6 +286,12 @@ class VREOSCAR(VRE):
         self.delivered_url = f"{url}/system/services/{service_name}"
         return self.delivered_url
 
+    def _get_file_name(self, file_reference):
+        filename = os.path.basename(file_reference.name) if file_reference.name else ""
+        if re.match(r"^[^./\\]+(\.[^./\\]+)+$", filename):
+            return filename
+        return os.path.basename(urlparse(file_reference.url).path) or filename
+
     async def _upload_input_files(self, service_name, service):
         files = self.payload.oscar_input_files
         inputs = service.get("input")
@@ -312,10 +320,7 @@ class VREOSCAR(VRE):
 
         all_upload_successful = True
         for file_reference in files:
-            filename = (
-                os.path.basename(urlparse(file_reference.url).path)
-                or file_reference.name
-            )
+            filename = self._get_file_name(file_reference)
             logger.debug(f"Uploading OSCAR input file {filename}")
             try:
                 await asyncio.to_thread(
