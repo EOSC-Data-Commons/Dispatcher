@@ -8,7 +8,7 @@ async-execution design note:
 - the bounded wait loop **with heartbeat** — progress (``updated_at``) is
   written on every poll iteration so the janitor's liveness check keeps
   working during 30–60 min deployments,
-- failure handling (fetch contmsg to logs, destroy, raise),
+- failure handling (fetch contmsg to logs and the raised error, destroy, raise),
 - the ``run(rp, heartbeat)`` composite (create → wait → outputs).
 
 The wire client is ``imclient.AsyncIMClient`` from the IM repo (installed
@@ -233,8 +233,9 @@ class AsyncIM:
     async def wait_for_ready(self, heartbeat: Heartbeat | None = None) -> None:
         """Wait for the 'configured' state; bounded by im_max_time /
         im_max_retries / im_sleep. The heartbeat runs on **every** poll
-        iteration. On failure: contmsg to logs, destroy, raise IMError —
-        identical semantics to the retired synchronous implementation."""
+        iteration. On failure: contmsg to logs and into the raised message,
+        destroy, raise IMError — identical semantics to the retired synchronous
+        implementation."""
         if self.inf_id is None:
             raise IMError("No service deployed yet.")
         heartbeat = heartbeat or _noop_heartbeat
@@ -278,16 +279,23 @@ class AsyncIM:
             msg += "(Timeout)"
         logger.error(msg)
 
-        await self._log_contmsg()
+        inflog = await self._log_contmsg()
+        if inflog:
+            msg += f" Deployment log: {inflog}"
+
         await self._destroy_after_error()
         raise IMError(msg)
 
-    async def _log_contmsg(self) -> None:
+    async def _log_contmsg(self) -> str | None:
+        """Log the deployment log (contmsg) and return it, or None when it
+        cannot be fetched."""
         try:
             inflog = await self._client.get_infra_property(self.inf_id, "contmsg")
             logger.error("Deployment log: %s", inflog)
+            return inflog
         except Exception as exc:
             logger.exception("Error getting deployment log: %s", exc)
+            return None
 
     async def _destroy_after_error(self) -> None:
         try:
