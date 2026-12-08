@@ -98,6 +98,11 @@ def setup_logging(
     root_logger.addHandler(stdout_handler)
     root_logger.addHandler(stderr_handler)
 
+    # aiosqlite logs SQL *and bound parameters* at DEBUG. Credential writes
+    # bind raw access/refresh tokens, so its DEBUG output must stay disabled
+    # even when application DEBUG logging is explicitly enabled.
+    logging.getLogger("aiosqlite").setLevel(max(level, logging.INFO))
+
     uvicorn_logger = logging.getLogger("uvicorn")
     uvicorn_logger.handlers = [stdout_handler, stderr_handler]
     uvicorn_logger.propagate = False
