@@ -101,7 +101,7 @@ class VREGalaxy(VRE):
         wanted = self.payload.workflow.tool_version
         if wanted is not None:
             for version in versions:
-                if version.get("name") == wanted:
+                if version.get("id") == wanted:
                     return version["id"]
             raise exceptions.WorkflowConfigurationError(
                 f"WorkflowHub tool {tool_id} has no version named {wanted!r}"

@@ -193,12 +193,13 @@ def _galaxy_vre_for_url(url, tool_version=None):
 
 async def test_workflowhub_page_url_resolved_to_trs_version(httpx_mock):
     """A bare workflowhub page URL is resolved to a versioned TRS URL."""
-    vre = _galaxy_vre_for_url(WORKFLOWHUB_PAGE_URL, tool_version="1.0")
+    tool_version = "1"
+    vre = _galaxy_vre_for_url(WORKFLOWHUB_PAGE_URL, tool_version=tool_version)
     httpx_mock.add_response(url=WORKFLOWHUB_VERSIONS_URL, json=WORKFLOWHUB_VERSIONS)
 
     payload = await vre._prepare_workflow_data()
 
-    assert payload["workflow_id"] == WORKFLOWHUB_RESOLVED_URL
+    assert payload["workflow_id"] == WORKFLOWHUB_VERSIONS_URL + "/" + tool_version
     assert payload["workflow_target_type"] == constants.GALAXY_WORKFLOW_TARGET_TYPE
 
 
@@ -206,7 +207,8 @@ async def test_workflowhub_resolution_end_to_end(httpx_mock):
     """post() resolves the TRS version before calling the Galaxy API."""
     import json as _json
 
-    vre = _galaxy_vre_for_url(WORKFLOWHUB_PAGE_URL, tool_version="1.0")
+    tool_version = "1"
+    vre = _galaxy_vre_for_url(WORKFLOWHUB_PAGE_URL, tool_version=tool_version)
     httpx_mock.add_response(url=WORKFLOWHUB_VERSIONS_URL, json=WORKFLOWHUB_VERSIONS)
     httpx_mock.add_response(
         method="POST",
@@ -219,7 +221,10 @@ async def test_workflowhub_resolution_end_to_end(httpx_mock):
 
     assert final_url.endswith("workflow_landings/uuid-123?public=False")
     post_req = httpx_mock.get_requests()[-1]
-    assert _json.loads(post_req.read())["workflow_id"] == WORKFLOWHUB_RESOLVED_URL
+    assert (
+        _json.loads(post_req.read())["workflow_id"]
+        == WORKFLOWHUB_VERSIONS_URL + "/" + tool_version
+    )
 
 
 async def test_non_workflowhub_url_passes_through_untouched(httpx_mock):
