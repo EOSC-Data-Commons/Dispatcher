@@ -221,7 +221,10 @@ async def test_workflowhub_resolution_end_to_end(httpx_mock):
 
     assert final_url.endswith("workflow_landings/uuid-123?public=False")
     post_req = httpx_mock.get_requests()[-1]
-    assert _json.loads(post_req.read())["workflow_id"] == WORKFLOWHUB_VERSIONS_URL + "/" + tool_version
+    assert (
+        _json.loads(post_req.read())["workflow_id"]
+        == WORKFLOWHUB_VERSIONS_URL + "/" + tool_version
+    )
 
 
 async def test_non_workflowhub_url_passes_through_untouched(httpx_mock):
