@@ -27,10 +27,13 @@ topology_template:
 class _FakeWireClient:
     """Exception-raising fake of imclient.AsyncIMClient."""
 
-    def __init__(self, states=None, outputs=None, inf_id="inf-1"):
+    def __init__(
+        self, states=None, outputs=None, inf_id="inf-1", contmsg="deployment log"
+    ):
         self._inf_id = inf_id
         self._states = list(states) if states else []
         self._outputs = outputs if outputs is not None else {"url": "http://vre"}
+        self._contmsg = contmsg
         self.create_calls = []
         self.destroy_calls = []
         self.prop_calls = []
@@ -48,7 +51,9 @@ class _FakeWireClient:
                 raise state
             return state
         if prop == "contmsg":
-            return "deployment log"
+            if isinstance(self._contmsg, Exception):
+                raise self._contmsg
+            return self._contmsg
         if prop == "outputs":
             return self._outputs
         raise AssertionError(f"unexpected prop {prop}")
@@ -233,13 +238,28 @@ class TestWaitForReady:
         im = _make_im(client)
         im.inf_id = "inf-1"
 
-        with pytest.raises(IMError, match="Current state: failed"):
+        with pytest.raises(IMError) as excinfo:
             await im.wait_for_ready()
 
+        assert "Current state: failed" in str(excinfo.value)
+        assert "Reason:" in str(excinfo.value)
         assert ("inf-1", "state") in client.prop_calls
         assert ("inf-1", "contmsg") in client.prop_calls
         assert client.destroy_calls == ["inf-1"]
         assert im.inf_id is None
+
+    async def test_wait_failure_without_contmsg_still_raises(self):
+        client = _FakeWireClient(
+            states=[{"state": "failed"}], contmsg=Exception("no contmsg")
+        )
+        im = _make_im(client)
+        im.inf_id = "inf-1"
+
+        with pytest.raises(IMError, match="Current state: failed") as excinfo:
+            await im.wait_for_ready()
+
+        assert "Deployment log" not in str(excinfo.value)
+        assert client.destroy_calls == ["inf-1"]
 
     async def test_wait_retries_unknown_states_until_max_retries(
         self, im_settings, monkeypatch
