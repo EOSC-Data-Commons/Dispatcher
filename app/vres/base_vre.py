@@ -9,17 +9,13 @@ including teardown.
 """
 
 import sys
-from app.services.im import IM
-from vre_rocrate import RuntimePlatform, VREPayload
+from vre_rocrate import VREPayload
 from abc import ABC, abstractmethod
-from typing import Any, Callable, ClassVar, Mapping, Protocol, runtime_checkable
-from app.exceptions import VREConfigurationError
+from typing import ClassVar
 from .utils.health import check_service_alive
 import logging
 import sys
 from abc import ABC, abstractmethod
-
-from vre_rocrate import VREPayload
 
 from app.status_store import StatusStore, TaskStatus
 
@@ -96,20 +92,21 @@ class VRE(ABC):
 
 class VREFactory:
     instance: "VREFactory | None" = None
-    table: dict[str, tuple[type[VRE], str]] = {}
-
+    cls_table: dict[str, type[VRE]] = {}
+    service_table: dict[str, str] = {}
     def __new__(cls, *args, **kwargs):
         if not cls.instance:
             cls.instance = super(VREFactory, cls).__new__(cls, *args, **kwargs)
         return cls.instance
 
     def is_registered(self, vre_type):
-        return vre_type in self.table
+        return vre_type in self.cls_table
 
     def register(self, vre_type, cls, default_service: str):
         if self.is_registered(vre_type):
             raise ValueError(f"{vre_type} already registered")
-        self.table[vre_type] = (cls, default_service)
+        self.cls_table[vre_type] = cls
+        self.service_table[vre_type] = default_service
 
     def supported_types(self) -> list[str]:
         """Programming-language identifiers clients may put in a crate.
@@ -117,7 +114,7 @@ class VREFactory:
         Dummy implementations are left out: they exist for development
         convenience and are nothing to offer a user.
         """
-        return sorted(lang for lang, cls in self.table.items() if not cls.is_dummy)
+        return sorted(lang for lang, cls in self.cls_table.items() if not cls.is_dummy)
 
     def __call__(
         self,
@@ -138,7 +135,8 @@ class VREFactory:
         if not self.is_registered(programming_language):
             raise ValueError(f"Unsupported workflow language {programming_language}")
 
-        vre_class, default_service = self.table[programming_language]
+        vre_class = self.cls_table[programming_language]
+        default_service = self.service_table[programming_language]
         if svc_url is None:
             svc_url = default_service
         logger.debug(f"Selected VRE {vre_class}")

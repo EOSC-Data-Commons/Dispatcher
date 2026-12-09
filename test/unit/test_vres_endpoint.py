@@ -71,7 +71,7 @@ async def test_catalogue_lists_all_supported_vres(app):
 async def test_dummy_vres_are_hidden(app):
     """Scipion is a placeholder, so it is registered but not offered."""
     assert VRE.is_dummy is False
-    assert SCIPION_PROGRAMMING_LANGUAGE in vre_factory.table
+    assert SCIPION_PROGRAMMING_LANGUAGE in vre_factory.cls_table
 
     vres = (await _get(app)).json()["vres"]
 
@@ -99,12 +99,13 @@ async def test_only_non_dummy_registrations_are_listed(app):
             return self.svc_url
 
     for lang, cls in (("dummy-lang", DummyVRE), ("real-lang", RealVRE)):
-        vre_factory.register(lang, cls)
+        vre_factory.register(lang, cls, "default-service")
     try:
         vres = (await _get(app)).json()["vres"]
     finally:
         for lang in ("dummy-lang", "real-lang"):
-            vre_factory.table.pop(lang, None)
+            vre_factory.cls_table.pop(lang, None)
+            vre_factory.service_table.pop(lang, None)
 
     assert "real-lang" in vres
     assert "dummy-lang" not in vres
