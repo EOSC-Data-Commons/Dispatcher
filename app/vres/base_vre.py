@@ -94,6 +94,7 @@ class VREFactory:
     instance: "VREFactory | None" = None
     cls_table: dict[str, type[VRE]] = {}
     service_table: dict[str, str] = {}
+
     def __new__(cls, *args, **kwargs):
         if not cls.instance:
             cls.instance = super(VREFactory, cls).__new__(cls, *args, **kwargs)
