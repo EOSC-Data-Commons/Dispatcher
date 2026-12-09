@@ -54,13 +54,6 @@ class VRERRP(VRE):
     :meth:`delete` only warns — projects have to be removed in the RRP UI.
     """
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        # Settings snapshots taken once at construction (also test-tunable
-        # per instance afterwards) instead of being read at call sites.
-        self.poll_max_attempts = settings.rrp_poll_max_attempts
-        self.poll_interval = settings.rrp_poll_interval_seconds
-
     async def post(self) -> str:
         image = self._get_docker_image()
         repository_url = self._get_repository_url()
@@ -276,7 +269,7 @@ class VRERRP(VRE):
         self, url: str, is_done: Callable[[dict], bool], stage: str
     ) -> dict:
         """Bounded readiness wait; the last attempt does not sleep needlessly."""
-        max_attempts = self.poll_max_attempts
+        max_attempts = settings.rrp_poll_max_attempts
         for attempt in range(1, max_attempts + 1):
             body = self._json_object(await self._request("GET", url), f"{stage} poll")
             if is_done(body):
@@ -287,7 +280,7 @@ class VRERRP(VRE):
                 f"{self.__class__.__name__}: waiting for {stage} "
                 f"(attempt {attempt}/{max_attempts})"
             )
-            await asyncio.sleep(self.poll_interval)
+            await asyncio.sleep(settings.rrp_poll_interval_seconds)
         raise exceptions.RRPAPIError(
             f"RRP {stage} did not complete after {max_attempts} attempts"
         )
