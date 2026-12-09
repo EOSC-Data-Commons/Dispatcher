@@ -1,13 +1,33 @@
-from .base_vre import VRE, vre_factory
+"""Provider adapter for the Reproducible Research Platform (RRP).
+
+Mirrors the RRP flow of the reference implementation in req-packager's mocked
+dispatcher: create a project (docker image + zenodo data mounts), wait until it
+is ready, clone the tool repository, check out the default branch, stage the
+data and finally return the project's URL.
+
+Every call goes through the shared HTTP layer (:mod:`app.http`), so transient
+RRP failures are retried per request, and every stage boundary is an
+``update_task_status`` write — the heartbeat the recovery manager watches.
+
+Everything the flow needs comes off ``VREPayload`` (``workflow.docker_image``,
+``payload.dataset``); the crate graph is never walked here. Those two members
+and ``RRP_PROGRAMMING_LANGUAGE`` are the vre_rocrate surface this provider is
+written against, so the dispatcher pin has to move to a release that carries
+them before RRP dispatch can run.
+"""
+
+import asyncio
 import logging
-import time
 from typing import Any, Callable
 from urllib.parse import unquote
 
-import requests
+import httpx
 
+from .base_vre import VRE, vre_factory
 from app import exceptions
+from app import http as app_http
 from app.config import settings
+from vre_rocrate import RRP_PROGRAMMING_LANGUAGE
 from app.constants import (
     RRP_CREATE_PROJECT_PATH,
     RRP_DEFAULT_BRANCH,
@@ -16,7 +36,6 @@ from app.constants import (
     RRP_DOI_URL_PREFIX,
     RRP_ROOT_PATH_PREFIX,
 )
-from vre_rocrate import RRP_PROGRAMMING_LANGUAGE
 
 logger = logging.getLogger(__name__)
 
@@ -30,56 +49,69 @@ RRP_EXECUTION_SUCCESS = "Success"
 class VRERRP(VRE):
     """Launch a project on the Reproducible Research Platform (RRP).
 
-    Mirrors the RRP flow of the reference implementation in req-packager's
-    mocked dispatcher: create a project (docker image + zenodo data mounts),
-    wait until it is ready, clone the tool repository, check out the default
-    branch, stage the data and finally return the project's URL.
+    Teardown gap: an RRP project is remote state on shared infrastructure, but
+    the provider's project-delete endpoint is not implemented here, so
+    :meth:`delete` only warns — projects have to be removed in the RRP UI.
     """
 
-    def get_default_service(self) -> str:
-        return RRP_DEFAULT_SERVICE
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # Settings snapshots taken once at construction (also test-tunable
+        # per instance afterwards) instead of being read at call sites.
+        self.poll_max_attempts = settings.rrp_poll_max_attempts
+        self.poll_interval = settings.rrp_poll_interval_seconds
 
-    def post(self) -> str:
+    async def post(self) -> str:
         image = self._get_docker_image()
         repository_url = self._get_repository_url()
         data_mounts = self._build_data_mounts()
 
-        project_url, location = self._create_project(image, data_mounts)
+        project_url, project_code = await self._create_project(image, data_mounts)
 
-        self.update_task_status("Waiting for RRP project creation")
-        self._poll_until(
+        await self.update_task_status("Waiting for RRP project creation")
+        await self._poll_until(
             project_url,
             lambda project: project.get("creationStatus") == RRP_CREATION_READY,
             "project creation",
         )
 
-        self.update_task_status("Cloning tool repository")
-        execution_url = self._clone_repository(project_url, repository_url)
-        self._poll_until(
+        await self.update_task_status("Cloning tool repository")
+        execution_url = await self._clone_repository(project_url, repository_url)
+        await self._poll_until(
             execution_url,
             lambda execution: execution.get("status") == RRP_EXECUTION_SUCCESS,
             "repository clone",
         )
 
-        self.update_task_status("Checking out branch")
-        self._checkout_branch(project_url)
+        await self.update_task_status("Checking out branch")
+        await self._checkout_branch(project_url)
 
-        self.update_task_status("Staging data")
-        self._retrieve_data(project_url)
-        self._poll_until(
+        await self.update_task_status("Staging data")
+        await self._retrieve_data(project_url)
+        await self._poll_until(
             project_url,
             lambda project: self._is_all_data_available(project, data_mounts),
             "data staging",
         )
 
-        return f"{self.svc_url}/projects/{self._project_code(location)}"
+        return f"{self.svc_url}/projects/{project_code}"
+
+    async def delete(self) -> None:
+        """Warn instead of tearing down — see the class docstring teardown gap."""
+        logger.warning(
+            "%s: RRP project teardown is not implemented, %s stays allocated",
+            type(self).__name__,
+            getattr(self, "delivered_url", self.svc_url),
+        )
 
     # ------------------------------------------------------------------
     # Project creation
     # ------------------------------------------------------------------
 
-    def _create_project(self, image: str, data_mounts: list[dict]) -> tuple[str, str]:
-        """Create an RRP project; return its API URL and Location header."""
+    async def _create_project(
+        self, image: str, data_mounts: list[dict]
+    ) -> tuple[str, str]:
+        """Create an RRP project; return its API URL and its UI project code."""
         payload = {
             "image": image,
             "name": f"eosc-{self._request_id}",
@@ -87,34 +119,26 @@ class VRERRP(VRE):
             "resources": RRP_DEFAULT_RESOURCES,
             "dataMounts": data_mounts,
         }
-        response = self._request(
+        response = await self._request(
             "POST",
             f"{self.svc_url}{RRP_CREATE_PROJECT_PATH}",
             json=payload,
         )
-        try:
-            body = response.json()
-        except ValueError as e:
-            raise exceptions.InvalidResponseError(
-                "RRP project creation returned a non-JSON body"
-            ) from e
+        body = self._json_object(response, "project creation")
         project_url = body.get("id")
         if not project_url:
             raise exceptions.InvalidResponseError(
                 "RRP project creation response misses the project 'id'"
             )
-        return project_url, response.headers.get("Location", "")
+        # Resolved here rather than at the end of post(): a project that
+        # cannot be named to the user is a failure worth failing fast on.
+        return project_url, self._project_code(response.headers.get("Location", ""))
 
-    def _clone_repository(self, project_url: str, repository_url: str) -> str:
-        response = self._request(
+    async def _clone_repository(self, project_url: str, repository_url: str) -> str:
+        response = await self._request(
             "POST", f"{project_url}/clone", json={"repositoryUrl": repository_url}
         )
-        try:
-            body = response.json()
-        except ValueError as e:
-            raise exceptions.InvalidResponseError(
-                "RRP clone returned a non-JSON body"
-            ) from e
+        body = self._json_object(response, "repository clone")
         execution_url = body.get("execution")
         if not execution_url:
             raise exceptions.InvalidResponseError(
@@ -122,13 +146,13 @@ class VRERRP(VRE):
             )
         return execution_url
 
-    def _checkout_branch(self, project_url: str) -> None:
-        self._request(
+    async def _checkout_branch(self, project_url: str) -> None:
+        await self._request(
             "POST", f"{project_url}/checkout", json={"ref": RRP_DEFAULT_BRANCH}
         )
 
-    def _retrieve_data(self, project_url: str) -> None:
-        self._request("POST", f"{project_url}/data")
+    async def _retrieve_data(self, project_url: str) -> None:
+        await self._request("POST", f"{project_url}/data")
 
     # ------------------------------------------------------------------
     # Payload assembly
@@ -175,7 +199,9 @@ class VRERRP(VRE):
         return mounts
 
     def _get_dataset_doi(self) -> str:
-        dataset = self.payload.input_dataset
+        """DOI of the crate's input dataset, taken from the payload's dataset
+        entity — never by walking the crate graph."""
+        dataset = self.payload.dataset
         if dataset is None:
             raise exceptions.MissingRRPParameters(
                 "Missing dataset in the crate to dispatch to RRP"
@@ -224,42 +250,47 @@ class VRERRP(VRE):
     # Transport helpers
     # ------------------------------------------------------------------
 
-    def _request(self, method: str, url: str, json: dict | None = None) -> Any:
+    async def _request(
+        self, method: str, url: str, json: dict | None = None
+    ) -> httpx.Response:
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/json",
         }
         try:
-            response = requests.request(
-                method, url, headers=headers, json=json, timeout=60
-            )
-            response.raise_for_status()
-        except requests.RequestException as e:
+            return await app_http.request(method, url, headers=headers, json=json)
+        except httpx.HTTPError as e:
             logger.error(f"{self.__class__.__name__}: RRP API request failed: {e}")
             raise exceptions.RRPAPIError("RRP API call failed") from e
-        return response
 
-    def _poll_until(
+    @staticmethod
+    def _json_object(response: httpx.Response, stage: str) -> dict[str, Any]:
+        try:
+            return response.json()
+        except ValueError as e:
+            raise exceptions.InvalidResponseError(
+                f"RRP {stage} returned a non-JSON body"
+            ) from e
+
+    async def _poll_until(
         self, url: str, is_done: Callable[[dict], bool], stage: str
     ) -> dict:
-        max_attempts = settings.rrp_poll_max_attempts
+        """Bounded readiness wait; the last attempt does not sleep needlessly."""
+        max_attempts = self.poll_max_attempts
         for attempt in range(1, max_attempts + 1):
-            try:
-                project = self._request("GET", url).json()
-            except ValueError as e:
-                raise exceptions.InvalidResponseError(
-                    f"RRP {stage} poll returned a non-JSON body"
-                ) from e
-            if is_done(project):
-                return project
+            body = self._json_object(await self._request("GET", url), f"{stage} poll")
+            if is_done(body):
+                return body
+            if attempt == max_attempts:
+                break
             logger.info(
                 f"{self.__class__.__name__}: waiting for {stage} "
                 f"(attempt {attempt}/{max_attempts})"
             )
-            time.sleep(settings.rrp_poll_interval_seconds)
+            await asyncio.sleep(self.poll_interval)
         raise exceptions.RRPAPIError(
             f"RRP {stage} did not complete after {max_attempts} attempts"
         )
 
 
-vre_factory.register(RRP_PROGRAMMING_LANGUAGE, VRERRP)
+vre_factory.register(RRP_PROGRAMMING_LANGUAGE, VRERRP, RRP_DEFAULT_SERVICE)

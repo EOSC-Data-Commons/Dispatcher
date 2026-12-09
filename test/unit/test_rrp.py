@@ -1,19 +1,27 @@
-"""Test RRP VRE"""
+"""Test RRP VRE (async, bounded poll loops, httpx via the shared client)."""
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass
 
 import pytest
-from unittest.mock import MagicMock, patch
-
-import requests
 
 from app.constants import RRP_DEFAULT_SERVICE
-from app.exceptions import ExternalServiceError, MissingRRPParameters
+from app.exceptions import (
+    ExternalServiceError,
+    InvalidResponseError,
+    MissingRRPParameters,
+)
+from app.status_store import InMemoryStatusStore
+from app.vres.base_vre import vre_factory
 from app.vres.rrp import VRERRP
 from vre_rocrate import (
-    DatasetReference,
-    VREPayload,
-    WorkflowDescriptor,
     FileReference,
     FormalParameter,
+    RRP_PROGRAMMING_LANGUAGE,
+    VREPayload,
+    WorkflowDescriptor,
 )
 
 RRP_BACKEND = "https://rrp-eosc.example.org"
@@ -30,45 +38,58 @@ FILE_1_URL = "https://zenodo.org/records/20507550/files/raw%2Fimage_1.tif"
 
 DATASET_URL = "https://doi.org/10.5281/zenodo.20507550"
 
+PROJECTS_URL = f"{RRP_BACKEND}/external/dispatcher/v1/projects"
+DATA_READY = {
+    "creationStatus": "Ready",
+    "dataStatus": {
+        "image_0.tif": {"status": "Available"},
+        "image_1.tif": {"status": "Available"},
+    },
+}
 
-class MockResponse:
-    def __init__(self, json_data=None, headers=None, status_error=None):
-        self._json_data = json_data
-        self.headers = headers or {}
-        if status_error is not None:
-            self.raise_for_status = MagicMock(side_effect=status_error)
-        else:
-            self.raise_for_status = MagicMock()
 
-    def json(self):
-        if self._json_data is None:
-            raise ValueError("No JSON body")
-        return self._json_data
+@dataclass
+class RRPWorkflowDescriptor(WorkflowDescriptor):
+    """WorkflowDescriptor plus the ``docker_image`` the RRP crate needs and
+    vre_rocrate will carry (``RRP_PROGRAMMING_LANGUAGE`` and
+    ``VREPayload.dataset`` are the other two pending members)."""
+
+    docker_image: str | None = None
+
+
+@dataclass
+class DatasetReference:
+    """The entity ``VREPayload.dataset`` will hold."""
+
+    url: str
+
+
+class StagedStatusStore(InMemoryStatusStore):
+    """In-memory store that remembers every stage the VRE reported."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stages: list[str] = []
+
+    async def update(self, task_id, **fields):
+        stage = fields.get("stage")
+        if stage:
+            self.stages.append(stage)
+        return await super().update(task_id, **fields)
 
 
 def _rrp_payload(
-    with_dataset=True, docker_image=RRP_DOCKER_IMAGE, workflow_url=RRP_REPOSITORY_URL
+    with_dataset=True,
+    docker_image=RRP_DOCKER_IMAGE,
+    workflow_url=RRP_REPOSITORY_URL,
+    dataset_url=DATASET_URL,
 ):
-    raw_crate_graph = [
-        {
-            "@id": "./",
-            "@type": "Dataset",
-            "name": "Root dataset for tool: RRP tool",
-        },
-    ]
-    return VREPayload(
-        vre_type="https://rrp-eosc.ethz.ch/",
-        programming_language="https://rrp-eosc.ethz.ch/",
-        input_dataset=(
-            DatasetReference(
-                url=DATASET_URL,
-                name="Cell doubling time dataset",
-                description="Microscopy images for measuring cell doubling times",
-            )
-            if with_dataset
-            else None
-        ),
-        workflow=WorkflowDescriptor(
+    """Crate of an RRP tool: workflow with a docker image, its repository URL
+    and two files bound to input slots, all from one zenodo dataset."""
+    payload = VREPayload(
+        vre_type=RRP_PROGRAMMING_LANGUAGE,
+        programming_language=RRP_PROGRAMMING_LANGUAGE,
+        workflow=RRPWorkflowDescriptor(
             id=workflow_url or "some-tool",
             url=workflow_url,
             type="SoftwareSourceCode",
@@ -92,76 +113,99 @@ def _rrp_payload(
                 default_value={"@id": FILE_1_URL},
             ),
         ],
-        raw_crate={"@graph": raw_crate_graph},
+        raw_crate={},
+    )
+    # Until VREPayload carries dataset, tests attach it themselves.
+    payload.dataset = DatasetReference(url=dataset_url) if with_dataset else None
+    return payload
+
+
+def _make_vre(payload=None, service=RRP_BACKEND):
+    return VRERRP(
+        token="dummy_token",
+        request_id=42,
+        status_store=StagedStatusStore(),
+        svc_url=service,
+        payload=payload or _rrp_payload(),
     )
 
 
 @pytest.fixture
 def rrp_vre():
-    vre = VRERRP(
-        token="dummy_token",
-        request_id=42,
-        update_state=MagicMock(),
-        payload=_rrp_payload(),
+    return _make_vre()
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    """Poll-loop waits are recorded instead of actually slept."""
+    calls = []
+
+    async def _record(seconds):
+        calls.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", _record)
+    return calls
+
+
+def _register_create(httpx_mock, location=RRP_PROJECT_UI_URL):
+    """Project-creation response: the API id in the body, the UI URL in Location."""
+    httpx_mock.add_response(
+        method="POST",
+        url=PROJECTS_URL,
+        json={"id": RRP_PROJECT_API_URL},
+        headers={"Location": location} if location else None,
     )
-    vre.svc_url = RRP_BACKEND
-    return vre
 
 
-def _full_success_responses():
-    """Responses for the complete happy-path call sequence."""
-    return [
-        # create project
-        MockResponse(
-            json_data={"id": RRP_PROJECT_API_URL},
-            headers={"Location": RRP_PROJECT_UI_URL},
-        ),
-        # poll project creation
-        MockResponse(json_data={"creationStatus": "Ready"}),
-        # clone repository
-        MockResponse(json_data={"execution": RRP_EXECUTION_URL}),
-        # poll clone execution
-        MockResponse(json_data={"status": "Success"}),
-        # checkout branch
-        MockResponse(json_data={}),
-        # trigger data retrieval
-        MockResponse(json_data={}),
-        # poll data staging
-        MockResponse(
-            json_data={
-                "creationStatus": "Ready",
-                "dataStatus": {
-                    "image_0.tif": {"status": "Available"},
-                    "image_1.tif": {"status": "Available"},
-                },
-            }
-        ),
-    ]
+def _register_ready_flow(httpx_mock):
+    """The responses after project creation: creation ready, clone succeeds,
+    checkout, data retrieval, data staged."""
+    httpx_mock.add_response(
+        method="GET", url=RRP_PROJECT_API_URL, json={"creationStatus": "Ready"}
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{RRP_PROJECT_API_URL}/clone",
+        json={"execution": RRP_EXECUTION_URL},
+    )
+    httpx_mock.add_response(
+        method="GET", url=RRP_EXECUTION_URL, json={"status": "Success"}
+    )
+    httpx_mock.add_response(
+        method="POST", url=f"{RRP_PROJECT_API_URL}/checkout", json={}
+    )
+    httpx_mock.add_response(method="POST", url=f"{RRP_PROJECT_API_URL}/data", json={})
+    httpx_mock.add_response(method="GET", url=RRP_PROJECT_API_URL, json=DATA_READY)
 
 
-@patch("app.vres.rrp.time.sleep")
-@patch("app.vres.rrp.requests.request")
-def test_post_success(mock_request, mock_sleep, rrp_vre):
-    mock_request.side_effect = _full_success_responses()
+async def test_post_success(httpx_mock, rrp_vre, sleeps):
+    _register_create(httpx_mock)
+    _register_ready_flow(httpx_mock)
 
-    result = rrp_vre.post()
+    result = await rrp_vre.post()
 
     assert result == RRP_PROJECT_UI_URL
-    assert mock_request.call_count == 7
-    assert mock_sleep.call_count == 0
+    requests = httpx_mock.get_requests()
+    assert [r.method for r in requests] == [
+        "POST",
+        "GET",
+        "POST",
+        "GET",
+        "POST",
+        "POST",
+        "GET",
+    ]
+    assert sleeps == []
 
-    methods = [call.args[0] for call in mock_request.call_args_list]
-    assert methods == ["POST", "GET", "POST", "GET", "POST", "POST", "GET"]
+    create = requests[0]
+    assert str(create.url) == PROJECTS_URL
+    assert create.headers["Authorization"] == "Bearer dummy_token"
 
-    create_call = mock_request.call_args_list[0]
-    assert create_call.args[1] == f"{RRP_BACKEND}/external/dispatcher/v1/projects"
-    assert create_call.kwargs["headers"]["Authorization"] == "Bearer dummy_token"
-
-    payload = create_call.kwargs["json"]
-    assert payload["image"] == RRP_DOCKER_IMAGE
-    assert payload["name"] == "eosc-42"
-    assert payload["resources"] == {"cpu": 1.0, "memMb": 2048}
-    assert payload["dataMounts"] == [
+    body = json.loads(create.content)
+    assert body["image"] == RRP_DOCKER_IMAGE
+    assert body["name"] == "eosc-42"
+    assert body["resources"] == {"cpu": 1.0, "memMb": 2048}
+    assert body["dataMounts"] == [
         {
             "mountPath": "image_0.tif",
             "source": {"type": "zenodo", "doi": "10.5281/zenodo.20507550"},
@@ -174,21 +218,17 @@ def test_post_success(mock_request, mock_sleep, rrp_vre):
         },
     ]
 
-    clone_call = mock_request.call_args_list[2]
-    assert clone_call.args[1] == f"{RRP_PROJECT_API_URL}/clone"
-    assert clone_call.kwargs["json"] == {"repositoryUrl": RRP_REPOSITORY_URL}
+    clone = requests[2]
+    assert str(clone.url) == f"{RRP_PROJECT_API_URL}/clone"
+    assert json.loads(clone.content) == {"repositoryUrl": RRP_REPOSITORY_URL}
 
-    checkout_call = mock_request.call_args_list[4]
-    assert checkout_call.args[1] == f"{RRP_PROJECT_API_URL}/checkout"
-    assert checkout_call.kwargs["json"] == {"ref": "main"}
+    checkout = requests[4]
+    assert str(checkout.url) == f"{RRP_PROJECT_API_URL}/checkout"
+    assert json.loads(checkout.content) == {"ref": "main"}
 
-    data_call = mock_request.call_args_list[5]
-    assert data_call.args[1] == f"{RRP_PROJECT_API_URL}/data"
+    assert str(requests[5].url) == f"{RRP_PROJECT_API_URL}/data"
 
-    stages = [
-        call.kwargs["meta"]["stage"] for call in rrp_vre._update_state.call_args_list
-    ]
-    assert stages == [
+    assert rrp_vre._status_store.stages == [
         "Waiting for RRP project creation",
         "Cloning tool repository",
         "Checking out branch",
@@ -196,107 +236,122 @@ def test_post_success(mock_request, mock_sleep, rrp_vre):
     ]
 
 
-@patch("app.vres.rrp.time.sleep")
-@patch("app.vres.rrp.requests.request")
-def test_post_polls_until_ready(mock_request, mock_sleep, rrp_vre):
-    responses = _full_success_responses()
-    # project creation needs three polls before it is Ready
-    responses[1] = MockResponse(json_data={"creationStatus": "Pending"})
-    responses.insert(2, MockResponse(json_data={"creationStatus": "Pending"}))
-    responses.insert(3, MockResponse(json_data={"creationStatus": "Ready"}))
-    # data staging needs a second poll
-    responses.append(responses[-1])
-    responses[-2] = MockResponse(
-        json_data={
+async def test_post_polls_until_ready(httpx_mock, rrp_vre, sleeps):
+    """Slow stages are polled until done; each wait is one recorded sleep."""
+    _register_create(httpx_mock)
+    # project creation needs three polls before it is Ready ...
+    httpx_mock.add_response(
+        method="GET", url=RRP_PROJECT_API_URL, json={"creationStatus": "Pending"}
+    )
+    httpx_mock.add_response(
+        method="GET", url=RRP_PROJECT_API_URL, json={"creationStatus": "Pending"}
+    )
+    httpx_mock.add_response(
+        method="GET", url=RRP_PROJECT_API_URL, json={"creationStatus": "Ready"}
+    )
+    # ... clone, checkout and data retrieval are plain success ...
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{RRP_PROJECT_API_URL}/clone",
+        json={"execution": RRP_EXECUTION_URL},
+    )
+    httpx_mock.add_response(
+        method="GET", url=RRP_EXECUTION_URL, json={"status": "Success"}
+    )
+    httpx_mock.add_response(
+        method="POST", url=f"{RRP_PROJECT_API_URL}/checkout", json={}
+    )
+    httpx_mock.add_response(method="POST", url=f"{RRP_PROJECT_API_URL}/data", json={})
+    # ... and data staging needs a second poll
+    httpx_mock.add_response(
+        method="GET",
+        url=RRP_PROJECT_API_URL,
+        json={
             "creationStatus": "Ready",
             "dataStatus": {
                 "image_0.tif": {"status": "Available"},
                 "image_1.tif": {"status": "Pending"},
             },
-        }
+        },
     )
-    mock_request.side_effect = responses
+    httpx_mock.add_response(method="GET", url=RRP_PROJECT_API_URL, json=DATA_READY)
 
-    result = rrp_vre.post()
-
-    assert result == RRP_PROJECT_UI_URL
-    assert mock_request.call_count == 10
-    assert mock_sleep.call_count == 3
+    assert await rrp_vre.post() == RRP_PROJECT_UI_URL
+    assert len(httpx_mock.get_requests()) == 10
+    assert sleeps == [2, 2, 2]
 
 
-@patch("app.vres.rrp.requests.request")
-def test_post_create_project_fails(mock_request, rrp_vre):
-    mock_request.return_value = MockResponse(
-        status_error=requests.HTTPError("500 Server Error")
-    )
+async def test_post_create_project_fails(httpx_mock, rrp_vre):
+    httpx_mock.add_response(method="POST", url=PROJECTS_URL, status_code=401)
 
     with pytest.raises(ExternalServiceError):
-        rrp_vre.post()
+        await rrp_vre.post()
 
 
-@patch("app.vres.rrp.time.sleep")
-@patch("app.vres.rrp.requests.request")
-def test_post_poll_timeout(mock_request, mock_sleep, rrp_vre):
-    from app.config import settings
+async def test_transient_create_failure_is_retried(httpx_mock, rrp_vre):
+    """5xx is retried per request by the shared HTTP layer, not per flow:
+    the project is created on the second attempt and the flow continues."""
+    httpx_mock.add_response(method="POST", url=PROJECTS_URL, status_code=503)
+    _register_create(httpx_mock)
+    _register_ready_flow(httpx_mock)
 
-    never_ready = MockResponse(json_data={"creationStatus": "Pending"})
-    responses = [
-        # create project
-        MockResponse(
-            json_data={"id": RRP_PROJECT_API_URL},
-            headers={"Location": RRP_PROJECT_UI_URL},
-        ),
-    ]
-    # project creation never reaches Ready
-    responses.extend([never_ready] * settings.rrp_poll_max_attempts)
-    mock_request.side_effect = responses
+    assert await rrp_vre.post() == RRP_PROJECT_UI_URL
+    assert len(httpx_mock.get_requests()) == 8
+
+
+async def test_post_poll_timeout(httpx_mock, rrp_vre, sleeps):
+    """The readiness wait is bounded and does not sleep after its last attempt."""
+    _register_create(httpx_mock)
+    for _ in range(3):
+        httpx_mock.add_response(
+            method="GET", url=RRP_PROJECT_API_URL, json={"creationStatus": "Pending"}
+        )
+    rrp_vre.poll_max_attempts = 3
 
     with pytest.raises(ExternalServiceError) as exc:
-        rrp_vre.post()
+        await rrp_vre.post()
     assert "did not complete" in str(exc.value)
-    assert mock_request.call_count == settings.rrp_poll_max_attempts + 1
+    assert len(httpx_mock.get_requests()) == 4
+    assert sleeps == [2, 2]
 
 
-@patch("app.vres.rrp.requests.request")
-def test_post_missing_docker_image(mock_request, rrp_vre):
-    rrp_vre.payload.workflow.docker_image = None
+async def test_post_without_location_header_fails_fast(httpx_mock, rrp_vre):
+    """An unnamed project cannot be handed to the user, so creation validates
+    the Location header instead of failing after the whole flow."""
+    _register_create(httpx_mock, location="")
 
-    with pytest.raises(MissingRRPParameters) as exc:
-        rrp_vre.post()
-    assert "dockerImage" in str(exc.value)
-    mock_request.assert_not_called()
-
-
-@patch("app.vres.rrp.requests.request")
-def test_post_missing_repository_url(mock_request, rrp_vre):
-    rrp_vre.payload.workflow.url = None
-
-    with pytest.raises(MissingRRPParameters) as exc:
-        rrp_vre.post()
-    assert "repository URL" in str(exc.value)
-    mock_request.assert_not_called()
+    with pytest.raises(InvalidResponseError) as exc:
+        await rrp_vre.post()
+    assert "Location" in str(exc.value)
+    assert len(httpx_mock.get_requests()) == 1
 
 
-@patch("app.vres.rrp.requests.request")
-def test_post_missing_dataset(mock_request, rrp_vre):
-    rrp_vre.payload = _rrp_payload(with_dataset=False)
+async def test_post_non_json_body(httpx_mock, rrp_vre):
+    httpx_mock.add_response(method="POST", url=PROJECTS_URL, text="<html>nope</html>")
 
-    with pytest.raises(MissingRRPParameters) as exc:
-        rrp_vre.post()
-    assert "dataset" in str(exc.value)
-    mock_request.assert_not_called()
+    with pytest.raises(InvalidResponseError) as exc:
+        await rrp_vre.post()
+    assert "non-JSON body" in str(exc.value)
 
 
-@patch("app.vres.rrp.requests.request")
-def test_post_non_doi_dataset_url(mock_request, rrp_vre):
-    rrp_vre.payload.input_dataset = DatasetReference(
-        url="https://example.com/not-a-doi"
-    )
+@pytest.mark.parametrize(
+    "payload_kwargs, expected_message",
+    [
+        ({"docker_image": None}, "dockerImage"),
+        ({"workflow_url": None}, "repository URL"),
+        ({"with_dataset": False}, "dataset"),
+        ({"dataset_url": "https://example.com/not-a-doi"}, "doi.org"),
+    ],
+)
+async def test_incomplete_crate_fails_before_any_request(
+    httpx_mock, payload_kwargs, expected_message
+):
+    vre = _make_vre(_rrp_payload(**payload_kwargs))
 
     with pytest.raises(MissingRRPParameters) as exc:
-        rrp_vre.post()
-    assert "doi.org" in str(exc.value)
-    mock_request.assert_not_called()
+        await vre.post()
+    assert expected_message in str(exc.value)
+    assert httpx_mock.get_requests() == []
 
 
 def test_file_dataset_path_decodes_zenodo_url(rrp_vre):
@@ -317,11 +372,28 @@ def test_file_dataset_path_falls_back_to_name(rrp_vre):
     assert rrp_vre._file_dataset_path(file_ref) == "bar/foo.csv"
 
 
-def test_default_service():
-    vre = VRERRP(
+def test_registered_with_default_service():
+    """The factory owns the URL fallback: RRP resolves its default service."""
+    assert vre_factory.is_registered(RRP_PROGRAMMING_LANGUAGE)
+
+    vre = vre_factory(
         token="dummy_token",
-        request_id=0,
-        update_state=MagicMock(),
-        payload=_rrp_payload(),
+        request_id="42",
+        status_store=InMemoryStatusStore(),
+        programming_language=RRP_PROGRAMMING_LANGUAGE,
     )
+
+    assert isinstance(vre, VRERRP)
     assert vre.svc_url == RRP_DEFAULT_SERVICE
+
+
+async def test_delete_only_warns(caplog):
+    """Teardown gap: RRP projects are not destroyed, but the operator is told."""
+    vre = _make_vre()
+    vre.delivered_url = RRP_PROJECT_UI_URL
+
+    with caplog.at_level(logging.WARNING, logger="app.vres.rrp"):
+        await vre.delete()
+
+    assert RRP_PROJECT_UI_URL in caplog.text
+    assert "teardown is not implemented" in caplog.text

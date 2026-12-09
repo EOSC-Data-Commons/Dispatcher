@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     jupyter_wait_max_time: int = {{ jupyter.wait_max_time | default(900) }}
     mddash_poll_interval: int = {{ mddash.poll_interval | default(5) }}
     mddash_wait_max_time: int = {{ mddash.wait_max_time | default(600) }}
+    rrp_poll_max_attempts: int = {{ rrp.poll_max_attempts | default(20) }}
+    rrp_poll_interval_seconds: int = {{ rrp.poll_interval_seconds | default(2) }}
 
     log_level: str = "{{ logging.level | default('INFO') }}"
     log_format: str = "{{ logging.format | default('text') }}"
