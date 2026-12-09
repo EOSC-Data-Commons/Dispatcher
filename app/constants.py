@@ -32,3 +32,11 @@ SCM_SHARE_WITH_INPUT_PARAM = "Shared With"
 
 # OCM HTTP Message Signatures (RFC 9421). The OCM spec requires this tag on the signature.
 OCM_SIGNATURE_TAG = "ocm"
+
+# RRP (Reproducible Research Platform, https://rrp-eosc.ethz.ch/)
+RRP_DEFAULT_SERVICE = "https://rrp-eosc.ethz.ch"
+RRP_CREATE_PROJECT_PATH = "/external/dispatcher/v1/projects"
+RRP_DEFAULT_RESOURCES = {"cpu": 1.0, "memMb": 2048}
+RRP_DEFAULT_BRANCH = "main"
+RRP_DOI_URL_PREFIX = "https://doi.org/"
+RRP_ROOT_PATH_PREFIX = "__ROOT__/"
