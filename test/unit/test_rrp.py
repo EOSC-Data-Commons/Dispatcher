@@ -13,6 +13,7 @@ from app.exceptions import (
     InvalidResponseError,
     MissingRRPParameters,
 )
+from app.config import settings
 from app.status_store import InMemoryStatusStore
 from app.vres.base_vre import vre_factory
 from app.vres.rrp import VRERRP
@@ -306,7 +307,7 @@ async def test_post_poll_timeout(httpx_mock, rrp_vre, sleeps):
         httpx_mock.add_response(
             method="GET", url=RRP_PROJECT_API_URL, json={"creationStatus": "Pending"}
         )
-    rrp_vre.poll_max_attempts = 3
+    settings.rrp_poll_max_attempts = 3
 
     with pytest.raises(ExternalServiceError) as exc:
         await rrp_vre.post()
