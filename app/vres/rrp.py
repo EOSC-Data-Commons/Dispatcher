@@ -10,10 +10,9 @@ RRP failures are retried per request, and every stage boundary is an
 ``update_task_status`` write — the heartbeat the recovery manager watches.
 
 Everything the flow needs comes off ``VREPayload`` (``workflow.docker_image``,
-``payload.dataset``); the crate graph is never walked here. Those two members
-and ``RRP_PROGRAMMING_LANGUAGE`` are the vre_rocrate surface this provider is
-written against, so the dispatcher pin has to move to a release that carries
-them before RRP dispatch can run.
+``workflow_url``, ``input_dataset`` and the file-bound ``workflow_inputs``); the
+crate graph is never walked here. That is the ``vre_rocrate`` surface as of the
+pinned v0.2.0, whose ``RocrateBuilder`` writes exactly this shape of crate.
 """
 
 import asyncio
@@ -41,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 RRP_PROJECT_DESCRIPTION = "Created via EOSC Dispatcher"
 RRP_INPUT_PARAM_PREFIX = "#input-"
+# Where a tool that takes the whole Zenodo record (no file slots) gets it staged.
+RRP_WHOLE_DATASET_MOUNT = "data"
 RRP_DATA_AVAILABLE = "Available"
 RRP_CREATION_READY = "Ready"
 RRP_EXECUTION_SUCCESS = "Success"
@@ -174,7 +175,8 @@ class VRERRP(VRE):
 
         mountPath is the tool-declared slot id (FormalParameter id minus
         the ``#input-`` prefix), path is the file's dataset-relative path
-        (see ``_file_dataset_path``).
+        (see ``_file_dataset_path``). A tool without file-bound slots takes
+        the whole record, so it gets mounted once under ``data``.
         """
         doi = self._get_dataset_doi()
         mounts = []
@@ -189,12 +191,19 @@ class VRERRP(VRE):
                     "path": self._file_dataset_path(file_ref),
                 }
             )
+        if not mounts:
+            mounts.append(
+                {
+                    "mountPath": RRP_WHOLE_DATASET_MOUNT,
+                    "source": {"type": "zenodo", "doi": doi},
+                }
+            )
         return mounts
 
     def _get_dataset_doi(self) -> str:
-        """DOI of the crate's input dataset, taken from the payload's dataset
-        entity — never by walking the crate graph."""
-        dataset = self.payload.dataset
+        """DOI of the crate's input dataset, taken from ``input_dataset``
+        (never by walking the crate graph)."""
+        dataset = self.payload.input_dataset
         if dataset is None:
             raise exceptions.MissingRRPParameters(
                 "Missing dataset in the crate to dispatch to RRP"

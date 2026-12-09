@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
 
 import pytest
 
@@ -18,10 +17,19 @@ from app.status_store import InMemoryStatusStore
 from app.vres.base_vre import vre_factory
 from app.vres.rrp import VRERRP
 from vre_rocrate import (
+    DatasetHandle,
+    DatasetReference,
+    FileInput,
     FileReference,
     FormalParameter,
+    LaunchInput,
+    RocrateBuilder,
     RRP_PROGRAMMING_LANGUAGE,
+    SlotDefinition,
+    ToolMeta,
+    VRELaunchRequest,
     VREPayload,
+    VREPayloadBuilder,
     WorkflowDescriptor,
 )
 
@@ -49,22 +57,6 @@ DATA_READY = {
 }
 
 
-@dataclass
-class RRPWorkflowDescriptor(WorkflowDescriptor):
-    """WorkflowDescriptor plus the ``docker_image`` the RRP crate needs and
-    vre_rocrate will carry (``RRP_PROGRAMMING_LANGUAGE`` and
-    ``VREPayload.dataset`` are the other two pending members)."""
-
-    docker_image: str | None = None
-
-
-@dataclass
-class DatasetReference:
-    """The entity ``VREPayload.dataset`` will hold."""
-
-    url: str
-
-
 class StagedStatusStore(InMemoryStatusStore):
     """In-memory store that remembers every stage the VRE reported."""
 
@@ -81,28 +73,23 @@ class StagedStatusStore(InMemoryStatusStore):
 
 def _rrp_payload(
     with_dataset=True,
+    with_files=True,
     docker_image=RRP_DOCKER_IMAGE,
     workflow_url=RRP_REPOSITORY_URL,
     dataset_url=DATASET_URL,
 ):
     """Crate of an RRP tool: workflow with a docker image, its repository URL
     and two files bound to input slots, all from one zenodo dataset."""
-    payload = VREPayload(
-        vre_type=RRP_PROGRAMMING_LANGUAGE,
-        programming_language=RRP_PROGRAMMING_LANGUAGE,
-        workflow=RRPWorkflowDescriptor(
-            id=workflow_url or "some-tool",
-            url=workflow_url,
-            type="SoftwareSourceCode",
-            docker_image=docker_image,
-        ),
-        files=[
+    files: list[FileReference] = []
+    inputs: list[FormalParameter] = []
+    if with_files:
+        files = [
             FileReference(id=FILE_0_URL, name="image_0.tif", url=FILE_0_URL),
             FileReference(
                 id=FILE_1_URL, name="__ROOT__/raw/image_1.tif", url=FILE_1_URL
             ),
-        ],
-        workflow_inputs=[
+        ]
+        inputs = [
             FormalParameter(
                 id="#input-image_0.tif",
                 name="Image 0 (TIF)",
@@ -113,12 +100,21 @@ def _rrp_payload(
                 name="Image 1 (TIF)",
                 default_value={"@id": FILE_1_URL},
             ),
-        ],
+        ]
+    return VREPayload(
+        vre_type=RRP_PROGRAMMING_LANGUAGE,
+        programming_language=RRP_PROGRAMMING_LANGUAGE,
+        workflow=WorkflowDescriptor(
+            id=workflow_url or "some-tool",
+            url=workflow_url,
+            type="SoftwareSourceCode",
+            docker_image=docker_image,
+        ),
+        files=files,
+        workflow_inputs=inputs,
         raw_crate={},
+        input_dataset=DatasetReference(url=dataset_url) if with_dataset else None,
     )
-    # Until VREPayload carries dataset, tests attach it themselves.
-    payload.dataset = DatasetReference(url=dataset_url) if with_dataset else None
-    return payload
 
 
 def _make_vre(payload=None, service=RRP_BACKEND):
@@ -158,7 +154,7 @@ def _register_create(httpx_mock, location=RRP_PROJECT_UI_URL):
     )
 
 
-def _register_ready_flow(httpx_mock):
+def _register_ready_flow(httpx_mock, ready=DATA_READY):
     """The responses after project creation: creation ready, clone succeeds,
     checkout, data retrieval, data staged."""
     httpx_mock.add_response(
@@ -176,7 +172,7 @@ def _register_ready_flow(httpx_mock):
         method="POST", url=f"{RRP_PROJECT_API_URL}/checkout", json={}
     )
     httpx_mock.add_response(method="POST", url=f"{RRP_PROJECT_API_URL}/data", json={})
-    httpx_mock.add_response(method="GET", url=RRP_PROJECT_API_URL, json=DATA_READY)
+    httpx_mock.add_response(method="GET", url=RRP_PROJECT_API_URL, json=ready)
 
 
 async def test_post_success(httpx_mock, rrp_vre, sleeps):
@@ -280,6 +276,86 @@ async def test_post_polls_until_ready(httpx_mock, rrp_vre, sleeps):
     assert await rrp_vre.post() == RRP_PROJECT_UI_URL
     assert len(httpx_mock.get_requests()) == 10
     assert sleeps == [2, 2, 2]
+
+
+async def test_post_dataset_only_crate_mounts_the_whole_record(httpx_mock, sleeps):
+    """A tool whose input is the record itself gets it mounted under ``data``
+    and the staging wait watches that same mount path."""
+    vre = _make_vre(_rrp_payload(with_files=False))
+    _register_create(httpx_mock)
+    _register_ready_flow(
+        httpx_mock,
+        ready={
+            "creationStatus": "Ready",
+            "dataStatus": {"data": {"status": "Available"}},
+        },
+    )
+
+    assert await vre.post() == RRP_PROJECT_UI_URL
+
+    body = json.loads(httpx_mock.get_requests()[0].content)
+    assert body["dataMounts"] == [
+        {
+            "mountPath": "data",
+            "source": {"type": "zenodo", "doi": "10.5281/zenodo.20507550"},
+        }
+    ]
+
+
+async def test_post_reads_a_crate_built_by_the_lib(httpx_mock, sleeps):
+    """Contract guard: every payload member the provider reads is one that
+    vre_rocrate's own builder really writes, checked without a fake payload."""
+    crate = RocrateBuilder.build_from_launch_request(
+        VRELaunchRequest(
+            tool=ToolMeta(
+                id="::st:002",
+                version="v0",
+                name="Reproducible Research Platform (RRP)",
+                uri=RRP_REPOSITORY_URL,
+                types=["general", "rrp"],
+                description="Cell doubling time",
+                docker_image=RRP_DOCKER_IMAGE,
+                slots=[
+                    SlotDefinition(
+                        id="image_0.tif", name="Image 0 (TIF)", slot_type="file"
+                    )
+                ],
+            ),
+            input=LaunchInput(
+                dataset=DatasetHandle(
+                    url=DATASET_URL,
+                    title="Cell doubling time dataset",
+                    description="Microscopy images",
+                ),
+                slots={
+                    "Image 0 (TIF)": FileInput(
+                        name="image_0.tif",
+                        path="__ROOT__/image_0.tif",
+                        url=FILE_0_URL,
+                        mime_type="image/tiff",
+                    )
+                },
+                files={},
+            ),
+        )
+    )
+    vre = _make_vre(VREPayloadBuilder.build(crate))
+    _register_create(httpx_mock)
+    _register_ready_flow(httpx_mock)
+
+    assert await vre.post() == RRP_PROJECT_UI_URL
+
+    requests = httpx_mock.get_requests()
+    body = json.loads(requests[0].content)
+    assert body["image"] == RRP_DOCKER_IMAGE
+    assert body["dataMounts"] == [
+        {
+            "mountPath": "image_0.tif",
+            "source": {"type": "zenodo", "doi": "10.5281/zenodo.20507550"},
+            "path": "image_0.tif",
+        }
+    ]
+    assert json.loads(requests[2].content) == {"repositoryUrl": RRP_REPOSITORY_URL}
 
 
 async def test_post_create_project_fails(httpx_mock, rrp_vre):
