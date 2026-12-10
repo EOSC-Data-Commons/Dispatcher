@@ -30,8 +30,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 
-from app import checkin
-from app.checkin import issuer
+from app.checkin import fetch_userinfo, group_entitlement, issuer
 from app.credentials import CredentialStore
 
 logger = logging.getLogger(__name__)
@@ -129,7 +128,7 @@ async def require_group_role(
     userinfo response must never authorize creation of infrastructure.
     """
     try:
-        claims = await checkin.fetch_userinfo(access_token)
+        claims = await fetch_userinfo(access_token)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == status.HTTP_401_UNAUTHORIZED:
             logger.info("Check-in userinfo rejected the access token")
@@ -161,7 +160,7 @@ async def require_group_role(
         )
 
     entitlements = claims.get("eduperson_entitlement")
-    required = checkin.group_entitlement(group, role)
+    required = group_entitlement(group, role)
     if not isinstance(entitlements, list) or required not in entitlements:
         logger.info("User %s lacks the required entitlement %s", sub, required)
         raise HTTPException(
