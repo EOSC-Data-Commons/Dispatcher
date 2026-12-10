@@ -93,7 +93,7 @@ async def dispatch_flow(
     ``oauth2_scheme``); empty for anonymous flows."""
     store = get_store(request)
     registry = get_registry(request)
-    logger.debug("dispatch_flow: crate=%s",  crate)
+    logger.debug("dispatch_flow: crate=%s", crate)
     payload = _build_payload(crate, file_bytes_map)
     if not vre_factory.is_registered(payload.programming_language):
         raise HTTPException(
