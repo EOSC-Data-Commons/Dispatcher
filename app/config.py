@@ -28,7 +28,7 @@ class Settings(BaseSettings):
 
     # EGI Check-in authorization for IM-backed runtime platforms
     aai_membership_check_enabled: bool = True
-    aai_required_group: str = "vo.access.egi.eu"
+    aai_required_group: str = "vo.eosc-data-commons.eu"
     aai_required_role: str = "vm_operator"
     aai_userinfo_timeout: float = 5.0
 
