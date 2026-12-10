@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     vre_healthcheck_enabled: bool = {{ api.vre_healthcheck_enabled | default(true) }}
     vre_healthcheck_timeout: float = {{ api.vre_healthcheck_timeout | default(3.0) }}
 
+    aai_membership_check_enabled: bool = {{ api.aai_membership_check_enabled | default(true) }}
+    aai_required_group: str = "{{ api.aai_required_group | default('vo.access.egi.eu') }}"
+    aai_required_role: str = "{{ api.aai_required_role | default('vm_operator') }}"
+    aai_userinfo_timeout: float = {{ api.aai_userinfo_timeout | default(5.0) }}
+
     ocm_signing_key_file: str = "{{ ocm.etc }}{{ ocm.keyfile }}"
     ocm_jwks_path: str = "{{ ocm.jwks_path }}"
 
