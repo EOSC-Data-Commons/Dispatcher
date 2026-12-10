@@ -1,14 +1,30 @@
-"""Unit tests for app.security — local JWT verification (Auth Design 1)."""
+"""Unit tests for app.security — JWT verification and AAI authorization."""
 
+import json
+from pathlib import Path
+
+import httpx
 import jwt as pyjwt
 import pytest
+from fastapi import HTTPException
 
-from app import security
+from app import checkin, security
 from app.security import JWKSSource, SigningKey
 from fixtures.jwt_helper import (
     FakeJWKS,
     generate_rsa_key,
     make_token,
+)
+
+SUB = "oidc-sub-1234"
+GROUP = "vo.access.egi.eu"
+ROLE = "vm_operator"
+USERINFO_URL = "https://aai-dev.egi.eu/auth/realms/egi/protocol/openid-connect/userinfo"
+USERINFO = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "checkin_userinfo.json").read_text()
+)
+REQUIRED_ENTITLEMENT = (
+    "urn:mace:egi.eu:group:vo.access.egi.eu:role=vm_operator#aai.egi.eu"
 )
 
 # ---------------------------------------------------------------------------
@@ -44,6 +60,120 @@ def test_verify_rejects_foreign_signature(key):
 def test_verify_requires_core_claims(key):
     with pytest.raises(pyjwt.PyJWTError):
         security.verify(make_token(key, drop=("sub",)))
+
+
+# ---------------------------------------------------------------------------
+# require_group_role()
+# ---------------------------------------------------------------------------
+
+
+async def test_group_role_accepts_exact_userinfo_entitlement(httpx_mock):
+    httpx_mock.add_response(method="GET", url=USERINFO_URL, json=USERINFO)
+
+    await security.require_group_role("access-token", sub=SUB, group=GROUP, role=ROLE)
+
+    requests = httpx_mock.get_requests()
+    assert len(requests) == 1
+    assert requests[0].headers["Authorization"] == "Bearer access-token"
+    assert checkin.group_entitlement(GROUP, ROLE) == REQUIRED_ENTITLEMENT
+
+
+@pytest.mark.parametrize(
+    "entitlement",
+    [
+        "urn:mace:egi.eu:group:vo.access.egi.eu:role=member#aai.egi.eu",
+        "urn:mace:egi.eu:group:vo.eosc-data-commons.eu:role=vm_operator#aai.egi.eu",
+        # Membership of a subgroup is not membership of its parent group.
+        "urn:mace:egi.eu:group:vo.access.egi.eu:vm_operator:role=member#aai.egi.eu",
+    ],
+)
+async def test_group_role_rejects_missing_or_different_entitlement(
+    httpx_mock, entitlement
+):
+    httpx_mock.add_response(
+        method="GET",
+        url=USERINFO_URL,
+        json={"sub": SUB, "eduperson_entitlement": [entitlement]},
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await security.require_group_role(
+            "access-token", sub=SUB, group=GROUP, role=ROLE
+        )
+
+    assert exc.value.status_code == 403
+    assert GROUP in exc.value.detail
+    assert ROLE in exc.value.detail
+
+
+async def test_group_role_rejects_missing_entitlements(httpx_mock):
+    httpx_mock.add_response(method="GET", url=USERINFO_URL, json={"sub": SUB})
+
+    with pytest.raises(HTTPException) as exc:
+        await security.require_group_role(
+            "access-token", sub=SUB, group=GROUP, role=ROLE
+        )
+
+    assert exc.value.status_code == 403
+
+
+async def test_group_role_rejects_userinfo_subject_mismatch(httpx_mock):
+    httpx_mock.add_response(
+        method="GET", url=USERINFO_URL, json={**USERINFO, "sub": "someone-else"}
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await security.require_group_role(
+            "access-token", sub=SUB, group=GROUP, role=ROLE
+        )
+
+    assert exc.value.status_code == 401
+
+
+async def test_group_role_maps_rejected_token_to_401(httpx_mock):
+    httpx_mock.add_response(method="GET", url=USERINFO_URL, status_code=401)
+
+    with pytest.raises(HTTPException) as exc:
+        await security.require_group_role(
+            "access-token", sub=SUB, group=GROUP, role=ROLE
+        )
+
+    assert exc.value.status_code == 401
+
+
+async def test_group_role_fails_closed_when_userinfo_is_unavailable(httpx_mock):
+    httpx_mock.add_response(method="GET", url=USERINFO_URL, status_code=503)
+
+    with pytest.raises(HTTPException) as exc:
+        await security.require_group_role(
+            "access-token", sub=SUB, group=GROUP, role=ROLE
+        )
+
+    assert exc.value.status_code == 503
+    # Authorization is a single-shot probe, not a long retry loop before 202.
+    assert len(httpx_mock.get_requests()) == 1
+
+
+async def test_group_role_fails_closed_on_transport_error(httpx_mock):
+    httpx_mock.add_exception(httpx.ConnectError("down"), url=USERINFO_URL)
+
+    with pytest.raises(HTTPException) as exc:
+        await security.require_group_role(
+            "access-token", sub=SUB, group=GROUP, role=ROLE
+        )
+
+    assert exc.value.status_code == 503
+
+
+async def test_group_role_fails_closed_on_malformed_userinfo(httpx_mock):
+    httpx_mock.add_response(method="GET", url=USERINFO_URL, json=[])
+
+    with pytest.raises(HTTPException) as exc:
+        await security.require_group_role(
+            "access-token", sub=SUB, group=GROUP, role=ROLE
+        )
+
+    assert exc.value.status_code == 503
 
 
 # ---------------------------------------------------------------------------

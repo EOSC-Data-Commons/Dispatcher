@@ -5,11 +5,12 @@ validates IdP-issued JWTs locally via JWKS and mints no credentials of
 its own. One token type, one validator, for both browser sessions
 (cookie) and Bearer callers (header).
 
-This module owns *trust* and nothing else: verification, the request
-credential, and the session constants. The EGI Check-in realm facts —
-issuer map, endpoints, login flow — live in :mod:`app.checkin`; this
-module anchors its issuer pin and JWKS URL to ``checkin.issuer()``. The
-HTTP routes live in :mod:`app.routers.auth`.
+This module owns *trust* and nothing else: verification, AAI
+authorization, the request credential, and the session constants. The
+EGI Check-in realm facts — issuer map, endpoints, userinfo access, login
+flow — live in :mod:`app.checkin`; this module anchors its issuer pin
+and JWKS URL to ``checkin.issuer()``. The HTTP routes live in
+:mod:`app.routers.auth`.
 
 Validated against a live Check-in token on 2026-10-27 (aai-dev):
 RS256, `kid`-addressed JWKS, 3600 s lifetime, no `aud` claim (none is
@@ -23,12 +24,13 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Protocol, runtime_checkable
 
+import httpx
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 
-from app.checkin import issuer
+from app.checkin import fetch_userinfo, group_entitlement, issuer
 from app.credentials import CredentialStore
 
 logger = logging.getLogger(__name__)
@@ -109,6 +111,63 @@ def verify(token: str) -> TokenUser:
         sub=str(claims["sub"]),
         name=claims.get("preferred_username"),
     )
+
+
+async def require_group_role(
+    access_token: str,
+    *,
+    sub: str,
+    group: str,
+    role: str,
+) -> None:
+    """Require a fresh EGI Check-in group role for an IM deployment.
+
+    The JWT was already verified locally by the route. Userinfo supplies
+    current ``eduperson_entitlement`` values, and its subject must match
+    that verified identity. Fail closed: a malformed or unavailable
+    userinfo response must never authorize creation of infrastructure.
+    """
+    try:
+        claims = await fetch_userinfo(access_token)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == status.HTTP_401_UNAUTHORIZED:
+            logger.info("Check-in userinfo rejected the access token")
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "Check-in rejected the access token",
+                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+            ) from exc
+        logger.warning(
+            "Check-in userinfo failed with HTTP %d", exc.response.status_code
+        )
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Unable to verify EGI Check-in membership",
+        ) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Check-in userinfo is unavailable or malformed: %s", exc)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Unable to verify EGI Check-in membership",
+        ) from exc
+
+    if claims.get("sub") != sub:
+        logger.warning("Check-in userinfo subject does not match the verified token")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "Check-in userinfo does not match the access token",
+            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+        )
+
+    entitlements = claims.get("eduperson_entitlement")
+    required = group_entitlement(group, role)
+    if not isinstance(entitlements, list) or required not in entitlements:
+        logger.info("User %s lacks the required entitlement %s", sub, required)
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"EGI Check-in membership of group {group!r} with role {role!r} "
+            "is required",
+        )
 
 
 def access_token_from_request(request: Request) -> str | None:

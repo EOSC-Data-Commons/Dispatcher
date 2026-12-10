@@ -12,9 +12,10 @@ import json
 import zipfile
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
+from app.config import settings
 from app.routers import anonymous_requests, requests
 from app.security import oauth2_scheme
 from app.status_store import InMemoryStatusStore, TaskRecord, TaskStatus
@@ -90,6 +91,21 @@ def _inject_im_factory(monkeypatch, fake_im):
     monkeypatch.setattr("app.vre_runner.default_im_factory", lambda token: fake_im)
 
 
+@pytest.fixture
+def membership_checks():
+    return []
+
+
+@pytest.fixture(autouse=True)
+def _allow_im_membership(monkeypatch, membership_checks):
+    """Keep router tests independent of Check-in; security tests cover HTTP."""
+
+    async def allow(token, *, sub, group, role):
+        membership_checks.append((sub, group, role))
+
+    monkeypatch.setattr("app.routers.utils.dispatch.security.require_group_role", allow)
+
+
 async def _client(app):
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
@@ -106,7 +122,9 @@ async def _finished(registry, task_id):
 # ---------------------------------------------------------------------------
 
 
-async def test_post_metadata_returns_202_task_id(store, registry, httpx_mock):
+async def test_post_metadata_returns_202_task_id(
+    store, registry, httpx_mock, membership_checks
+):
     httpx_mock.add_response(
         method="POST", url=GALAXY_LANDING, status_code=201, json={"uuid": "u-1"}
     )
@@ -127,6 +145,9 @@ async def test_post_metadata_returns_202_task_id(store, registry, httpx_mock):
         "name": "Jane Doe",
     }
     assert record.kind == "https://galaxyproject.org/"
+    assert membership_checks == [
+        (IDENTITY, settings.aai_required_group, settings.aai_required_role)
+    ]
 
 
 async def test_post_invalid_crate_is_400_not_async_failure(store, registry):
@@ -136,6 +157,67 @@ async def test_post_invalid_crate_is_400_not_async_failure(store, registry):
 
     assert resp.status_code == 400
     assert (await store.list_active()) == []  # nothing persisted
+
+
+async def test_post_im_flow_without_required_role_is_403_and_creates_no_task(
+    store, registry, monkeypatch
+):
+    async def deny(token, *, sub, group, role):
+        raise HTTPException(status_code=403, detail="membership required")
+
+    monkeypatch.setattr("app.routers.utils.dispatch.security.require_group_role", deny)
+    app = _make_app(store, registry)
+    async with await _client(app) as client:
+        resp = await client.post("/requests/metadata_rocrate/", json=_load_crate())
+
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == "membership required"
+    assert await store.list_active() == []
+    assert registry == {}
+
+
+async def test_membership_check_can_be_disabled(
+    store, registry, httpx_mock, monkeypatch
+):
+    async def deny(token, *, sub, group, role):
+        raise HTTPException(status_code=403, detail="membership required")
+
+    monkeypatch.setattr(settings, "aai_membership_check_enabled", False)
+    monkeypatch.setattr("app.routers.utils.dispatch.security.require_group_role", deny)
+    httpx_mock.add_response(
+        method="POST", url=GALAXY_LANDING, status_code=201, json={"uuid": "u-1"}
+    )
+    app = _make_app(store, registry)
+    async with await _client(app) as client:
+        resp = await client.post("/requests/metadata_rocrate/", json=_load_crate())
+
+    assert resp.status_code == 202
+    await _finished(registry, resp.json()["task_id"])
+
+
+async def test_direct_provider_url_does_not_require_im_membership(
+    store, registry, httpx_mock, monkeypatch
+):
+    async def deny(token, *, sub, group, role):
+        raise HTTPException(status_code=403, detail="membership required")
+
+    monkeypatch.setattr("app.routers.utils.dispatch.security.require_group_role", deny)
+    crate = _load_crate()
+    for entity in crate["@graph"]:
+        if "runtimePlatform" in entity:
+            entity["runtimePlatform"] = "https://vre.example"
+    httpx_mock.add_response(
+        method="POST", url=GALAXY_LANDING, status_code=201, json={"uuid": "u-1"}
+    )
+
+    app = _make_app(store, registry)
+    async with await _client(app) as client:
+        resp = await client.post("/requests/metadata_rocrate/", json=crate)
+
+    assert resp.status_code == 202
+    task_id = resp.json()["task_id"]
+    await _finished(registry, task_id)
+    assert (await store.get(task_id)).status == TaskStatus.SUCCESS
 
 
 async def test_post_unsupported_language_is_400(store, registry):
@@ -230,7 +312,7 @@ async def test_get_unknown_task_is_404(store, registry):
     assert resp.status_code == 404
 
 
-async def test_get_returns_status_shape(store, registry):
+async def test_get_returns_status_shape(store, registry, membership_checks):
     await store.create(
         TaskRecord(
             task_id="t-1",
@@ -249,6 +331,7 @@ async def test_get_returns_status_shape(store, registry):
         "status": "SUCCESS",
         "result": {"url": "https://vre.example"},
     }
+    assert membership_checks == []
 
 
 async def test_get_other_users_task_is_403(store, registry):
@@ -322,7 +405,7 @@ async def test_delete_other_users_task_is_403(store, registry):
 
 
 async def test_delete_delivered_flow_marks_destroyed_and_destroys_infra(
-    store, registry, fake_im
+    store, registry, fake_im, membership_checks
 ):
     await store.create(
         TaskRecord(
@@ -347,6 +430,7 @@ async def test_delete_delivered_flow_marks_destroyed_and_destroys_infra(
     # DESTROYED nulls the delivered URL: there is no artifact to point at
     assert record.result is None
     assert record.stage is None
+    assert membership_checks == []
 
 
 async def test_delete_non_im_flow_invokes_vre_teardown(store, registry, monkeypatch):
@@ -481,7 +565,9 @@ async def test_delete_destroyed_flow_is_idempotent(store, registry, fake_im):
 # ---------------------------------------------------------------------------
 
 
-async def test_anonymous_post_creates_owner_less_record(store, registry, httpx_mock):
+async def test_anonymous_post_creates_owner_less_record(
+    store, registry, httpx_mock, membership_checks
+):
     httpx_mock.add_response(
         method="POST", url=GALAXY_LANDING, status_code=201, json={"uuid": "u-1"}
     )
@@ -497,6 +583,7 @@ async def test_anonymous_post_creates_owner_less_record(store, registry, httpx_m
     assert record.sub is None
     assert record.owner is None
     assert record.status == TaskStatus.SUCCESS
+    assert membership_checks == []
 
 
 async def test_anonymous_records_excluded_from_owner_listing(store, registry):

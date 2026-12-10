@@ -53,6 +53,26 @@ Configured via environment variables (see `app/config.py`):
 - `VRE_HEALTHCHECK_ENABLED` (default `true`) — set to `false` to disable probing
 - `VRE_HEALTHCHECK_TIMEOUT` (default `3.0`) — probe timeout in seconds
 
+### EGI membership check for IM deployments
+
+For authenticated requests that create an IM-backed runtime platform
+(`runtimePlatform.installUrl`), the dispatcher calls EGI Check-in userinfo with
+the caller's access token and requires this exact entitlement:
+
+`urn:mace:egi.eu:group:vo.access.egi.eu:role=vm_operator#aai.egi.eu`
+
+A missing entitlement rejects the POST with `403` before a task or infrastructure
+is created. If Check-in cannot verify membership, the request fails closed with
+`503`. Flows using an existing provider URL are not gated, and membership is never
+rechecked on GET or DELETE, so users can still inspect and tear down existing
+infrastructure after their membership changes.
+
+Configured via environment variables (see `app/config.py`):
+- `AAI_MEMBERSHIP_CHECK_ENABLED` (default `true`)
+- `AAI_REQUIRED_GROUP` (default `vo.access.egi.eu`)
+- `AAI_REQUIRED_ROLE` (default `vm_operator`)
+- `AAI_USERINFO_TIMEOUT` (default `5.0`) — seconds for the single-shot userinfo probe
+
 ## Deployment
 
 Production installation of Dispatcher, operated by CESNET, runs at https://player.eosc-data-commons.eu/. Authentication via EGI CheckIn (production environment) is required.
