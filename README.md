@@ -69,7 +69,7 @@ infrastructure after their membership changes.
 
 Configured via environment variables (see `app/config.py`):
 - `AAI_MEMBERSHIP_CHECK_ENABLED` (default `true`)
-- `AAI_REQUIRED_GROUP` (default `vo.access.egi.eu`)
+- `AAI_REQUIRED_GROUP` (default `vo.eosc-data-commons.eu`)
 - `AAI_REQUIRED_ROLE` (default `vm_operator`)
 - `AAI_USERINFO_TIMEOUT` (default `5.0`) — seconds for the single-shot userinfo probe
 
