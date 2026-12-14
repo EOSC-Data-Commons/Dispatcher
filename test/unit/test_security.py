@@ -117,19 +117,6 @@ async def test_group_role_rejects_missing_entitlements(httpx_mock):
     assert exc.value.status_code == 403
 
 
-async def test_group_role_rejects_userinfo_subject_mismatch(httpx_mock):
-    httpx_mock.add_response(
-        method="GET", url=USERINFO_URL, json={**USERINFO, "sub": "someone-else"}
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        await security.require_group_role(
-            "access-token", sub=SUB, group=GROUP, role=ROLE
-        )
-
-    assert exc.value.status_code == 401
-
-
 async def test_group_role_maps_rejected_token_to_401(httpx_mock):
     httpx_mock.add_response(method="GET", url=USERINFO_URL, status_code=401)
 

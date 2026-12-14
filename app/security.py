@@ -123,9 +123,9 @@ async def require_group_role(
     """Require a fresh EGI Check-in group role for an IM deployment.
 
     The JWT was already verified locally by the route. Userinfo supplies
-    current ``eduperson_entitlement`` values, and its subject must match
-    that verified identity. Fail closed: a malformed or unavailable
-    userinfo response must never authorize creation of infrastructure.
+    current ``eduperson_entitlement`` values for that same token. Fail
+    closed: a malformed or unavailable userinfo response must never
+    authorize creation of infrastructure.
     """
     try:
         claims = await fetch_userinfo(access_token)
@@ -150,14 +150,6 @@ async def require_group_role(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Unable to verify EGI Check-in membership",
         ) from exc
-
-    if claims.get("sub") != sub:
-        logger.warning("Check-in userinfo subject does not match the verified token")
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "Check-in userinfo does not match the access token",
-            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
-        )
 
     entitlements = claims.get("eduperson_entitlement")
     required = group_entitlement(group, role)
