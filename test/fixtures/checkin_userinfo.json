@@ -1,0 +1,9 @@
+{
+  "sub": "oidc-sub-1234",
+  "preferred_username": "Jane Doe",
+  "eduperson_entitlement": [
+    "urn:mace:egi.eu:group:vo.access.egi.eu:role=member#aai.egi.eu",
+    "urn:mace:egi.eu:group:vo.access.egi.eu:role=vm_operator#aai.egi.eu",
+    "urn:mace:egi.eu:group:vo.eosc-data-commons.eu:role=vm_operator#aai.egi.eu"
+  ]
+}

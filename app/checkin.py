@@ -1,10 +1,11 @@
-"""EGI Check-in realm facts and login provider (fastapi-sso).
+"""EGI Check-in realm facts, userinfo access and login provider.
 
 Everything EGI-Check-in-specific: the realm identity (issuers), the
-OIDC endpoints, the requested scope, the provider class, and a
-per-request factory. The HTTP routes live in :mod:`app.routers.auth`;
-token verification in :mod:`app.security`, which anchors its issuer pin
-and JWKS URL to :func:`issuer` here.
+OIDC endpoints, the requested scope, userinfo retrieval, entitlement
+formatting, the provider class, and a per-request factory. The HTTP
+routes live in :mod:`app.routers.auth`; token verification and
+authorization policy in :mod:`app.security`, which anchors its issuer
+pin and JWKS URL to :func:`issuer` here.
 """
 
 from typing import Any, Protocol, runtime_checkable
@@ -14,6 +15,7 @@ from fastapi_sso.sso.generic import create_provider
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
+from app import http as app_http
 from app.config import settings
 
 #: Realm issuers keyed by the ``egi_checkin_env`` setting.
@@ -68,6 +70,40 @@ def _endpoints() -> dict:
 def token_endpoint() -> str:
     """The realm's OAuth2 token endpoint (refresh-token exchanges — v4 D3)."""
     return _endpoints()["token_endpoint"]
+
+
+def userinfo_endpoint() -> str:
+    """The realm's OIDC userinfo endpoint (AAI membership checks)."""
+    return _endpoints()["userinfo_endpoint"]
+
+
+async def fetch_userinfo(access_token: str) -> dict[str, Any]:
+    """Fetch fresh Check-in claims with the caller's own access token.
+
+    This is a single-shot probe: no task exists yet when it is used, so the
+    caller can resubmit if Check-in is temporarily unavailable. HTTP and
+    JSON errors propagate to :mod:`app.security` for policy-aware mapping.
+    """
+    response = await app_http.get(
+        userinfo_endpoint(),
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=settings.aai_userinfo_timeout,
+        retry=False,
+    )
+    claims = response.json()
+    if not isinstance(claims, dict):
+        raise ValueError("Check-in userinfo response is not a JSON object")
+    return claims
+
+
+def group_entitlement(group: str, role: str) -> str:
+    """The exact EGI entitlement URN for a group role.
+
+    EGI Check-in publishes these in ``eduperson_entitlement``; matching the
+    complete URN avoids confusing a subgroup with its parent or a plain
+    member with a VM operator.
+    """
+    return f"urn:mace:egi.eu:group:{group}:role={role}#aai.egi.eu"
 
 
 def _openid_from_response(response: dict, session=None) -> OpenID:

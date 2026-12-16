@@ -21,9 +21,10 @@ import logging
 import uuid
 
 from fastapi import HTTPException, Request
-from vre_rocrate import VREPayloadBuilder
+from vre_rocrate import RuntimePlatform, VREPayloadBuilder
 
 from app import security
+from app.config import settings
 from app.status_store import StatusStore, TaskRecord, TaskStatus, _utcnow
 from app.vre_runner import (
     delete_vre_remote_state_best_effort,
@@ -106,6 +107,21 @@ async def dispatch_flow(
         sub, owner, token = None, None, ""
     else:
         sub, owner = caller_identity(token)
+        runtime_platform = payload.workflow.runtime_platform
+        if (
+            settings.aai_membership_check_enabled
+            and isinstance(runtime_platform, RuntimePlatform)
+            and runtime_platform.install_url is not None
+        ):
+            # Gate only deployments that create cloud infrastructure. Direct
+            # provider URLs create no VM; GET/DELETE and teardown stay open so
+            # a lapsed member can still manage existing infrastructure.
+            await security.require_group_role(
+                token,
+                sub=sub,
+                group=settings.aai_required_group,
+                role=settings.aai_required_role,
+            )
 
     record = TaskRecord(
         task_id=uuid.uuid4().hex,
