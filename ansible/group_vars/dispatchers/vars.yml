@@ -6,6 +6,9 @@ dispatcher:
 # Flat variable so --extra-vars "dispatcher_branch=v0.0.1" works
 # (dot-notation extra-vars don't override nested dict keys)
 dispatcher_branch: "{{ dispatcher.branch }}"
+# OpenAPI version follows the deployed Git ref unless overridden (for example,
+# dispatcher-dev.yml uses "dev" because it copies the local working tree).
+dispatcher_version: "{{ dispatcher_branch }}"
 
 git:
   # macos

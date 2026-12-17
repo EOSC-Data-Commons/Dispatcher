@@ -2,6 +2,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    app_version: str = "dev"
     egi_checkin_env: str = "dev"
     client_id: str = "client-oidc-dispatcher"
     client_secret: str = "secret-oidc-dispatcher"
