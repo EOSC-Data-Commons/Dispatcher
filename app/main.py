@@ -80,7 +80,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Dispatcher (EOSC Data-Commons Data Player)",
     lifespan=lifespan,
-    version=settings.app_version)
+    version=settings.app_version,
+)
 
 
 # Add request logging middleware
