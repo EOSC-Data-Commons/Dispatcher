@@ -3,7 +3,6 @@
 # devel overwrite group_vars
 dispatcher:
   repo: https://github.com/EOSC-Data-Commons/Dispatcher.git
-  branch: feature/mddash
   dir: /opt/edc/dispatcher
 
 api:

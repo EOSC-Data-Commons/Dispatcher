@@ -1,6 +1,7 @@
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
+    app_version: str = "{{ dispatcher_version }}"
     egi_checkin_env: str = "{{ api.environment }}"
     client_id: str = "{{ oauth2.client_id }}"
     client_secret: str = "{{ oauth2.client_secret }}"

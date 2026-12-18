@@ -1,5 +1,7 @@
 ---
 - hosts: dispatchers
+  vars:
+    dispatcher_version: dev
   become: true
   become_user: root
   roles:
