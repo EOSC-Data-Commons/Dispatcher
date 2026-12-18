@@ -14,7 +14,6 @@ import ssl
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.openapi.utils import get_openapi
 
 from app.routers import requests, auth, anonymous_requests, healthz, vres, wellknown
 from app.config import settings
@@ -78,25 +77,10 @@ async def lifespan(app: FastAPI):
         await store.aclose()
 
 
-app = FastAPI(title="Dispatcher Service", lifespan=lifespan)
-
-
-def custom_openapi():
-    if app.openapi_schema:
-        return app.openapi_schema
-    openapi_schema = get_openapi(
-        title="Dispatcher (EOSC Data-Commons Data Player)",
-        version=settings.app_version,
-        routes=app.routes,
-    )
-    openapi_schema["info"]["x-logo"] = {
-        "url": "https://fastapi.tiangolo.com/img/logo-margin/logo-teal.png"
-    }
-    app.openapi_schema = openapi_schema
-    return app.openapi_schema
-
-
-app.openapi = custom_openapi
+app = FastAPI(
+    title="Dispatcher (EOSC Data-Commons Data Player)",
+    lifespan=lifespan,
+    version=settings.app_version)
 
 
 # Add request logging middleware
