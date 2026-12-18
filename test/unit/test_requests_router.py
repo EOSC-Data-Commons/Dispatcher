@@ -9,6 +9,7 @@ verifying the request's own token).
 import asyncio
 import io
 import json
+import uuid
 import zipfile
 
 import pytest
@@ -134,7 +135,9 @@ async def test_post_metadata_returns_202_task_id(
 
     assert resp.status_code == 202
     task_id = resp.json()["task_id"]
-    assert task_id
+    parsed_task_id = uuid.UUID(task_id)
+    assert parsed_task_id.version == 4
+    assert str(parsed_task_id) == task_id
 
     await _finished(registry, task_id)
     record = await store.get(task_id)

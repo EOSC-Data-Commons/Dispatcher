@@ -124,7 +124,7 @@ async def dispatch_flow(
             )
 
     record = TaskRecord(
-        task_id=uuid.uuid4().hex,
+        task_id=str(uuid.uuid4()),
         sub=sub,
         owner=owner,
         kind=payload.programming_language,
